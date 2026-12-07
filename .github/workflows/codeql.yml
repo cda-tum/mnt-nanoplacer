@@ -12,8 +12,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Disable CVE-2026-114938's Base64 intrinsic until CodeQL bundles a fixed JVM; see #54.
-  JAVA_TOOL_OPTIONS: "-XX:-UseBASE64Intrinsics"
   # TODO(emudhra): remove incident-specific setup only after runner/client verification; see #40.
   # Use the refreshed OS roots instead of Node's bundled certificate snapshot.
   NODE_OPTIONS: --use-openssl-ca
@@ -40,11 +38,11 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: python, javascript-typescript
           build-mode: none
           queries: +security-and-quality
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
