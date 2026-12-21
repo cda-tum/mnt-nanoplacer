@@ -29,7 +29,7 @@ OVERRIDES = {
 REJECTIONS = (
     "unable to get local issuer", "unable to get issuer", "unable to verify the first certificate",
     "self-signed certificate", "self signed certificate", "certificate revoked",
-    "certificate untrusted", "certificate rejected", "certificate is not trusted", "certificate signed by unknown authority",
+    "certificate untrusted", "certificate rejected", "certificate is not trusted", "certificate signer not trusted", "certificate signed by unknown authority",
     "unknownissuer", "unknown issuer", "revoked", "blocked public key", "public key is blocked",
     "compromised", "denylist", "distrusted", "untrustedroot", "cert_e_untrustedroot",
     "server certificate verification failed", "sslverificationerror",
@@ -54,6 +54,14 @@ def request(client, host):
         if client == "python":
             with urllib.request.urlopen(url, timeout=15) as response:
                 body = response.read(8192).decode(errors="replace")
+        elif client in ("oidc", "tuf"):
+            if client == "oidc":
+                from id._internal.oidc.ambient import _request
+                response = _request("GET", url, timeout=15, retries=False)
+            else:
+                from tuf.ngclient.urllib3_fetcher import Urllib3Fetcher
+                response = Urllib3Fetcher(socket_timeout=15)._proxy_env.request("GET", url, timeout=15, retries=False)
+            body = response.data[:8192].decode(errors="replace")
         elif client == "urllib3":
             import urllib3
             response = urllib3.PoolManager().request("GET", url, timeout=15, retries=False)
@@ -234,6 +242,7 @@ if __name__ == "__main__":
     parser.add_argument("--keep-overrides", action="store_true")
     args = parser.parse_args()
     if args.mode == "self-check":
+        assert classify_error("SSL certificate verification failed: certificate signer not trusted.") == "rejected"
         assert len(HOSTS) == len(set(HOSTS)) == 14
         assert classify_error("CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate") == "rejected"
         assert classify_error("Connection timed out") == "inconclusive"

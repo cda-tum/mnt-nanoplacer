@@ -155,6 +155,37 @@
           "if": "always() && runner.os == 'Linux'"
         }
       ]
+    },
+    "publishing_client": {
+      "name": "TLS / publishing container (GET only)",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 15,
+      "steps": [
+        {
+          "name": "Keep bootstrap protected with the existing verified CA bundle",
+          "shell": "python",
+          "run": "import hashlib\nimport io\nimport os\nimport pathlib\nimport urllib.request\nimport zipfile\n\n# Verify before using: the preinstalled client's trust store may be stale.\nurl = \"https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl\"\nwith urllib.request.urlopen(url, timeout=60) as response:\n    wheel = response.read()\nif hashlib.sha256(wheel).hexdigest() != \"e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1\":\n    raise SystemExit(\"certifi checksum mismatch\")\nbundle = pathlib.Path(os.environ[\"RUNNER_TEMP\"]) / \"ci-ca.pem\"\nwith zipfile.ZipFile(io.BytesIO(wheel)) as archive:\n    bundle.write_bytes(archive.read(\"certifi/cacert.pem\"))\nempty = bundle.parent / \"empty-ca-directory\"\nempty.mkdir(exist_ok=True)\nwith open(os.environ[\"GITHUB_ENV\"], \"a\", encoding=\"utf-8\") as environment:\n    for key in (\"SSL_CERT_FILE\", \"REQUESTS_CA_BUNDLE\", \"PIP_CERT\", \"GIT_SSL_CAINFO\"):\n        environment.write(f\"{key}={bundle.as_posix()}\\n\")\n    environment.write(f\"SSL_CERT_DIR={empty.as_posix()}\\n\")"
+        },
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Record original image and CA package",
+          "shell": "python",
+          "run": "import json, os, platform, subprocess, sys\nprint(json.dumps({\"image\": os.environ.get(\"ImageVersion\"), \"platform\": platform.platform(), \"initial_python\": sys.version}))\nif sys.platform == \"linux\":\n    subprocess.run([\"dpkg-query\", \"-W\", \"ca-certificates\"], check=True)\n"
+        },
+        {
+          "name": "Refresh publishing CAs only",
+          "run": "sudo apt-get -o Acquire::Retries=3 update\nsudo apt-get -o Acquire::Retries=3 install --only-upgrade --yes ca-certificates"
+        },
+        {
+          "name": "Validate workspace-mounted CA bundle with actual publishing clients",
+          "run": "cp /etc/ssl/certs/ca-certificates.crt \"$GITHUB_WORKSPACE/.publish-ca.pem\"\nmkdir -p \"$GITHUB_WORKSPACE/.publish-empty-ca\"\ndocker pull ghcr.io/pypa/gh-action-pypi-publish@sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc\ndocker image inspect ghcr.io/pypa/gh-action-pypi-publish@sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc --format '{{json .RepoDigests}}'\ndocker run --rm --entrypoint python --env SSL_CERT_FILE=/github/workspace/.publish-ca.pem --env SSL_CERT_DIR=/github/workspace/.publish-empty-ca -v \"$GITHUB_WORKSPACE:/github/workspace:ro\" ghcr.io/pypa/gh-action-pypi-publish@sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc /github/workspace/.github/tls-diagnostic/probe.py clients --keep-overrides --label publishing-workspace-bundle --only oidc,tuf,fulcio,twine\n"
+        }
+      ]
     }
   }
 }
