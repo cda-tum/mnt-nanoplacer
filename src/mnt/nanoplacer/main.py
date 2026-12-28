@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+from numbers import Real
 from os import fdopen
 from pathlib import Path
 from tempfile import mkstemp
+from time import time_ns
 from typing import TYPE_CHECKING
 
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.callbacks import CallbackList, ConvertCallback
+from stable_baselines3.common.logger import KVWriter, configure
+from stable_baselines3.common.utils import get_latest_run_id
+from tensorboardX import SummaryWriter
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils import layout_dimensions
@@ -17,6 +23,23 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from stable_baselines3.common.callbacks import BaseCallback
+
+
+class _TrainingScalars(KVWriter):
+    """Write PPO metrics in TensorBoard format without installing the dashboard."""
+
+    def __init__(self, directory: str) -> None:
+        # tensorboardX filenames have second precision. Rapid resumes must not overwrite earlier events.
+        self.writer = SummaryWriter(log_dir=directory, filename_suffix=f".{time_ns()}")
+
+    def write(self, key_values: dict[str, object], key_excluded: dict[str, tuple[str, ...]], step: int = 0) -> None:
+        for key, value in key_values.items():
+            if isinstance(value, Real) and "tensorboard" not in key_excluded.get(key, ()):
+                self.writer.add_scalar(key, value, step)
+        self.writer.flush()
+
+    def close(self) -> None:
+        self.writer.close()
 
 
 def _save_checkpoint(model: MaskablePPO, path: Path) -> None:
@@ -63,7 +86,7 @@ def create_layout(
         raise ValueError(msg)
     effective_clocking_scheme = "2DDWave" if technology.lower() == "sidb" else clocking_scheme
 
-    for folder in (Path("layouts"), Path("models"), Path("tensorboard")):
+    for folder in (Path("layouts"), Path("models")):
         folder.mkdir(parents=True, exist_ok=True)
 
     if minimal_layout_dimension:
@@ -105,10 +128,6 @@ def create_layout(
             verbose=1 if verbose in (2, 3) else 0,
             gamma=0.995,
             learning_rate=0.001,
-            tensorboard_log=str(
-                Path("tensorboard") / f"{technology}_{benchmark}_{function}_{effective_clocking_scheme}_"
-                f"{layout_width}x{layout_height}{routing_suffix}"
-            ),
             **({"seed": seed} if seed is not None else {}),
         )
         reset_num_timesteps = True
@@ -122,12 +141,21 @@ def create_layout(
         stop_callback = ConvertCallback(lambda _locals, _globals: not env.verified_solution)
         callback = CallbackList([callback, stop_callback]) if callback is not None else stop_callback
 
-    model.learn(
-        total_timesteps=time_steps,
-        log_interval=1,
-        reset_num_timesteps=reset_num_timesteps,
-        **({"callback": callback} if callback is not None else {}),
+    log_root = Path("tensorboard") / (
+        f"{technology}_{benchmark}_{function}_{effective_clocking_scheme}_{layout_width}x{layout_height}{routing_suffix}"
     )
+    last_run = get_latest_run_id(str(log_root), "MaskablePPO")
+    run_id = last_run + 1 if reset_num_timesteps else max(1, last_run)
+    log_dir = str(log_root / f"MaskablePPO_{run_id}")
+    with closing(configure(log_dir, ["stdout"] if verbose in (2, 3) else [])) as logger:
+        logger.output_formats.append(_TrainingScalars(log_dir))
+        model.set_logger(logger)
+        model.learn(
+            total_timesteps=time_steps,
+            log_interval=1,
+            reset_num_timesteps=reset_num_timesteps,
+            **({"callback": callback} if callback is not None else {}),
+        )
 
     _save_checkpoint(model, model_path)
 

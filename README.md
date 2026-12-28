@@ -115,7 +115,9 @@ mnt.nanoplacer --benchmark trindade16 --function mux21 \
   --minimal-layout-dimension --seed 42 --verbose 1
 ```
 
-Runs store generated layouts in `layouts/`, trained agents in `models/`, and TensorBoard data in `tensorboard/`. By default, the CLI resumes a matching saved model when one exists; pass `--reset-model` to train from scratch.
+Runs store generated layouts in `layouts/` and trained agents in `models/`. By default, the CLI resumes a matching saved model when one exists. Pass `--reset-model` to train from scratch.
+
+The GUI shows training statistics directly. NanoPlaceR also writes scalar metrics to `tensorboard/`. To view them in the TensorBoard dashboard, run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
 
 An explicit timestep budget must be a positive integer. Invalid budgets and seeds are rejected before creating output folders or changing a checkpoint; `time_steps=None` keeps the automatic budget.
 

@@ -23,8 +23,8 @@ dependencies = [
     "mnt.pyfiction~=0.9.0",
     "networkx>=3.2.1",
     "numpy>=1.26.3",
-    "sb3-contrib>=2.8.0",
-    "tensorboard>=2.15.1",
+    "sb3-contrib>=2.9.0",
+    "tensorboardX>=2.6.5",
 ]
 
 classifiers = [

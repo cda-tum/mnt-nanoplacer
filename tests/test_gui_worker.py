@@ -246,6 +246,13 @@ def test_periodic_recovery_and_final_training_epochs_are_loadable(
     assert resumed["ppo_epochs"] == 4
     assert resumed["ppo_epochs_total"] == resumed["checkpoint"]["ppo_epochs_total"] == 8
 
+    events = list(Path("tensorboard").glob("*/MaskablePPO_1/events.out.tfevents.*"))
+    assert len(events) == 2
+    for event in events:
+        data = event.read_bytes()
+        assert b"train/loss" in data
+        assert b"train/n_updates" not in data
+
 
 def test_failed_recovery_preserves_previous_checkpoint_and_metadata(tmp_path: Path, capsys) -> None:
     callback = gui_worker._Progress(tmp_path)
