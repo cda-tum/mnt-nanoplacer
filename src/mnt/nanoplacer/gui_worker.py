@@ -215,8 +215,8 @@ class _Progress(BaseCallback):
             # ponytail: bounded best-placement milestones, not a per-step trajectory.
             history[:] = history[::2]
 
-    def publish(self) -> None:
-        self.last_write = monotonic()
+    def publish(self, *, measured_at: float | None = None) -> None:
+        self.last_write = monotonic() if measured_at is None else measured_at
         self.status["elapsed"] = round(self.last_write - self.started, 3)
         _write_json(self.run_dir / "status.json", self.status)
 
@@ -232,7 +232,13 @@ class _Progress(BaseCallback):
             "placed": env.max_placed_nodes,
             "verified": verified,
         }
-        analysis = layout_analysis(env.layout) if verified else None
+        analysis = None
+        if verified:
+            try:
+                analysis = layout_analysis(env.layout)
+            except (ValueError, RuntimeError, OverflowError):
+                # Optional statistics must not prevent saving the verified layout.
+                traceback.print_exc()
         if analysis is not None:
             if "sidbs" in env.best_metrics:
                 analysis["sidbs"] = env.best_metrics["sidbs"]
@@ -371,29 +377,31 @@ def run_worker(run_dir: Path) -> int:
         checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
         if checkpoint is not None:
             progress.checkpoint_saved(checkpoint, "final")
-        progress.status["status"] = "cancelled" if progress.cancelled else "completed"
+        # Publish one final result, excluding the optional comparison from training time.
+        training_finished = monotonic()
+        cancelled = progress.cancelled or (run_dir / "cancel").exists()
+        if config.get("plane_baseline") and not cancelled:
+            try:
+                network = progress.training_env.get_attr("network")[0]
+                progress.status["plane_baseline"] = plane_baseline(network, run_dir / "layouts")
+            except Exception:
+                traceback.print_exc()
+                progress.status["plane_baseline"] = {"error": "PLANE could not finish. See worker.log for details."}
+            cancelled = (run_dir / "cancel").exists()
+        progress.status["status"] = "cancelled" if cancelled else "completed"
         progress.status["stop_reason"] = (
             "cancelled"
-            if progress.cancelled
+            if cancelled
             else "solution"
             if config.get("stop_on_solution") and progress.status["verified_solution"]
             else "budget"
         )
-        progress.publish()
+        progress.publish(measured_at=training_finished)
     except Exception:
         traceback.print_exc()
         progress.status.update(status="failed", error="Training failed. See worker.log for details.")
         progress.publish()
         return 1
-    # Compare only after recording the agent's elapsed time and saving its checkpoint.
-    if config.get("plane_baseline") and not progress.cancelled:
-        try:
-            network = progress.training_env.get_attr("network")[0]
-            progress.status["plane_baseline"] = plane_baseline(network, run_dir / "layouts")
-        except Exception:
-            traceback.print_exc()
-            progress.status["plane_baseline"] = {"error": "PLANE could not finish. See worker.log for details."}
-        _write_json(run_dir / "status.json", progress.status)
     return 0
 
 

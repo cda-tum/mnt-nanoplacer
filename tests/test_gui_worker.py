@@ -77,6 +77,12 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     monkeypatch.chdir(tmp_path)
     config = CONFIG | {"resume": True, "technology": "QCA", "plane_baseline": True}
     (tmp_path / "config.json").write_text(json.dumps(config))
+    baseline = gui_worker.plane_baseline
+
+    def compare(network, directory):
+        assert json.loads((tmp_path / "status.json").read_text())["status"] == "running"
+        monkeypatch.setattr(gui_worker, "monotonic", lambda: 25.0)
+        return baseline(network, directory)
 
     def place_known_actions(**kwargs) -> None:
         assert kwargs["reset_model"] is False
@@ -99,11 +105,15 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
         assert env.current_node == 0
         assert json.loads((tmp_path / "status.json").read_text())["status"] == "running"
         wrapped.close()
+        monkeypatch.setattr(gui_worker, "monotonic", lambda: 15.0)
 
+    monkeypatch.setattr(gui_worker, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(gui_worker, "plane_baseline", compare)
     monkeypatch.setattr(gui_worker, "create_layout", place_known_actions)
     assert gui_worker.run_worker(tmp_path) == 0
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["status"] == "completed"
+    assert status["elapsed"] == 5.0  # PLANE runs after the training timer stops.
     assert status["timesteps"] == (9 if complete else 2)
     assert status["episodes"] == 1
     assert status["best_placed"] == (9 if complete else 1)
@@ -200,7 +210,7 @@ def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG))
+    (tmp_path / "config.json").write_text(json.dumps(CONFIG | {"plane_baseline": True}))
     (tmp_path / "cancel").touch()
 
     def small_model(*args, **kwargs):
@@ -210,6 +220,7 @@ def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
     assert gui_worker.run_worker(tmp_path) == 0
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["status"] == "cancelled"
+    assert "plane_baseline" not in status
     assert status["timesteps"] == 1
     assert status["solution_found"] is False
     assert status["mean_reward"] is None  # A partial episode is not a completed return.
