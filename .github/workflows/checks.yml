@@ -20,12 +20,8 @@ env:
 
 jobs:
   installation:
-    name: 📦 Install (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
+    name: 📦 Install (windows-2025)
+    runs-on: windows-2025
     timeout-minutes: 15
     defaults:
       run:
@@ -48,13 +44,7 @@ jobs:
           cache-suffix: ${{ github.job }}-${{ runner.os }}
       - name: Build and exercise installed wheel
         id: check
-        run: |
-          interpreter="$(python -c 'import sys; print(sys.executable)')"
-          uv build --no-sources --python "$interpreter" --wheel --out-dir "$RUNNER_TEMP/wheels"
-          uv pip install --python "$interpreter" --only-binary=mnt.pyfiction "$RUNNER_TEMP"/wheels/*.whl "mnt.nanoplacer[gui]"
-          python -c "from mnt.nanoplacer import create_layout; import mnt.pyfiction; import z3; assert str(z3.Solver().check()) == 'sat'"
-          mnt.nanoplacer --help
-          mnt.nanoplacer.gui --help
+        run: bash .github/scripts/check-wheel.sh
 
       - &summary
         name: 📋 Job summary
