@@ -12,10 +12,10 @@ from time import monotonic
 import torch
 from stable_baselines3.common.callbacks import BaseCallback
 
-from mnt import pyfiction
 from mnt.nanoplacer.main import _save_checkpoint, create_layout
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
+from mnt.pyfiction.layouts import io as layout_io
 
 MAX_REPLAY_FRAMES = 128
 CHECKPOINT_INTERVAL = 60.0
@@ -42,15 +42,15 @@ def _write_json(path: Path, value: dict) -> None:
 def layout_preview(env: NanoPlacementEnv) -> dict:
     """Keep native coordinates, including upper-only wires and both crossing layers."""
     layout = env.layout
-    width, height = layout.x() + 1, layout.y() + 1
+    width, height = layout.width(), layout.height()
     cells, edges = [], []
     for y in range(height):
         for x in range(width):
-            for z in range(layout.z() + 1):
+            for z in range(layout.layers()):
                 tile = (x, y, z)
-                if layout.is_empty_tile(tile):
+                node = layout.find_object(tile)
+                if node is None:
                     continue
-                node = layout.get_node(tile)
                 gate_type = "gate"
                 for kind in ("pi", "po", "inv", "and", "nand", "or", "nor", "xor", "xnor", "maj"):
                     if getattr(layout, f"is_{kind}")(node):
@@ -64,11 +64,11 @@ def layout_preview(env: NanoPlacementEnv) -> dict:
                         "y": y,
                         "z": z,
                         "type": gate_type,
-                        "name": layout.get_name(layout.make_signal(node)) if gate_type in {"pi", "po"} else "",
+                        "name": layout.get_name(node) if gate_type in {"pi", "po"} else "",
                         "phase": int(layout.get_clock_number(tile)) + 1,
                     }
                 )
-                for fanin in layout.fanins(tile):
+                for fanin in layout.incoming_data_flow(tile):
                     edges.append({"source": [fanin.x, fanin.y, fanin.z], "target": [x, y, z]})
     return {
         "width": width,
@@ -213,7 +213,7 @@ class _Progress(BaseCallback):
             output = self.run_dir / "layouts"
             output.mkdir(exist_ok=True)
             temporary = output / "layout.tmp.fgl"
-            pyfiction.write_fgl_layout(env.layout, str(temporary))
+            layout_io.write_fgl_layout(env.layout, str(temporary))
             temporary.replace(output / "layout.fgl")
         self.status.update(
             best_placed=env.max_placed_nodes,

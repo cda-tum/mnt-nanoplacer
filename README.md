@@ -18,7 +18,7 @@ NanoPlaceR is an open-source physical-design tool for field-coupled nanocomputin
 
 ## Installation
 
-NanoPlaceR supports Python 3.11 through 3.14 and requires `mnt.pyfiction` 0.8 or newer. The CI suite covers both ends of that range.
+NanoPlaceR supports Python 3.11 through 3.14 and requires `mnt.pyfiction` 0.9.x. The CI suite covers both ends of that range.
 
 ### Recommended: install the app with uv
 
@@ -115,7 +115,9 @@ mnt.nanoplacer --benchmark trindade16 --function mux21 \
   --minimal-layout-dimension --seed 42 --verbose 1
 ```
 
-Runs store generated layouts in `layouts/`, trained agents in `models/`, and TensorBoard data in `tensorboard/`. By default, the CLI resumes a matching saved model when one exists; pass `--reset-model` to train from scratch.
+Runs store generated layouts in `layouts/` and trained agents in `models/`. By default, the CLI resumes a matching saved model when one exists. Pass `--reset-model` to train from scratch.
+
+The GUI shows training statistics directly. NanoPlaceR also writes scalar metrics to `tensorboard/`. To view them in the TensorBoard dashboard, run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
 
 An explicit timestep budget must be a positive integer. Invalid budgets and seeds are rejected before creating output folders or changing a checkpoint; `time_steps=None` keeps the automatic budget.
 
@@ -153,7 +155,7 @@ Each run has its own folder under `nanoplacer-runs/`, with configuration, a repr
 
 **Continue this run** copies a checkpoint from the selected experiment into a new run. Set the additional timestep budget and press Start; the source files stay unchanged. The general resume option still selects the latest compatible agent when no source run is specified. Circuit, technology, clocking scheme and grid size must match; changed circuit hashes or software versions produce a warning. Multi-seed experiments always start fresh. Only checkpoints in local run folders are accepted; never add untrusted model files to them.
 
-During GUI training, one `models/recovery.zip` is atomically replaced approximately every 60 seconds, and a final checkpoint is saved on normal completion or graceful cancellation. A failed or interrupted save leaves the previous checkpoint intact. Long native operations can delay recovery saves, and resumption starts a new episode rather than replaying an interrupted rollout exactly. Checkpoint status and save failures are shown in the interface. Gate-level FGL output is also kept for verified solutions alongside the selected technology's usual output. Downloaded layouts can be opened in other MNT tools where their topology and clocking scheme are supported. Old run folders remain readable, but metrics or replay frames not recorded by earlier versions are unavailable.
+During GUI training, one `models/recovery.zip` is atomically replaced approximately every 60 seconds, and a final checkpoint is saved on normal completion or graceful cancellation. A failed or interrupted save leaves the previous checkpoint intact. Long native operations can delay recovery saves, and resumption starts a new episode rather than replaying an interrupted rollout exactly. Checkpoint status and save failures are shown in the interface. Gate-level FGL output is also kept for verified solutions alongside the selected technology's usual output. NanoPlaceR writes FGL v2. Reading these layouts requires fiction 0.9.0 or newer and support for the layout’s topology and clocking scheme. Old run folders remain readable, but metrics or replay frames not recorded by earlier versions are unavailable.
 
 This is a **local workstation interface**, bound to loopback, not a multi-user hosted service. It supports bundled benchmarks, grids up to 128 × 128, and budgets up to 10 million timesteps. The Python API and original CLI remain available without the GUI dependency.
 
@@ -187,7 +189,7 @@ tests/                           Unit and integration tests
 
 ## Search-performance experiments
 
-Routing retries skip the current unrouted gate when checking whether already placed gates can still reach their destinations. Output masks also retain reachable border positions when their source lies on row or column zero. These correctness fixes can change search trajectories compared with older versions.
+NanoPlaceR places a gate only after finding routes to all of its inputs. Output masks also retain reachable border positions when their source lies on row or column zero. These correctness fixes can change search trajectories compared with older versions.
 
 The environment reuses the current action-mask count when starting a routing attempt, avoiding a second feasibility scan of the same placement. Masks are still recalculated for every policy request; routing paths are not cached across layout changes. Mask-count reuse does not alter rewards, observations, or routing order.
 
@@ -196,14 +198,12 @@ To try routing the other input first when a two-input route is blocked, pass `ro
 The repository includes a paired benchmark using the usual PPO settings:
 
 ```console
-python scripts/benchmark_search.py --baseline-ref 80892fd --trace-steps 0 \
+python scripts/benchmark_search.py --baseline-ref HEAD --trace-steps 0 --routing-fallback \
   --circuits trindade16/mux21 fontes18/cm82a_5 \
   --seeds 42 43 44 --seconds 30 --output /tmp/nanoplacer-benchmark
 ```
 
-It compares fresh, single-CPU-thread runs at equal wall-clock budgets. Results include dependency versions, source identity, throughput, verified layout quality, and actual deadline overruns. Run it on an otherwise idle machine. The baseline must be a trusted local Git revision; the comparison loads its environment implementation using the current checkout's utilities. The baseline at `80892fd` predates routing/mask correctness fixes and retains only its first complete candidate, so neither identical trajectories nor best-of-every-episode quality is expected. Use `--trace-steps 0` for comparisons where search behavior intentionally differs. For behavior-preserving changes, omit that option to check identical masked-action trajectories; version-specific diagnostic fields are ignored, but observation, reward, termination, and layout differences still fail the check. Reward-shaping experiments are not enabled by this change.
-
-To benchmark the routing experiment, add `--routing-fallback --trace-steps 0`. This changes the search, so identical-trajectory checks do not apply.
+It compares fresh, single-CPU-thread runs at equal wall-clock budgets. Results include dependency versions, source identity, throughput, verified layout quality, and actual deadline overruns. Run it on an otherwise idle machine. The baseline must be a trusted local Git revision; the comparison loads its environment implementation using the current checkout's utilities. Choose a revision compatible with the installed pyfiction API. The example compares the default routing order with the optional fallback. Use `--trace-steps 0` for comparisons where search behavior intentionally differs. For behavior-preserving changes, omit both routing and trace flags to compare masked-action trajectories. The comparison ignores version-specific diagnostics and checks observations, rewards, termination, and layouts.
 
 ## References
 

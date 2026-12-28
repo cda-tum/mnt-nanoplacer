@@ -44,8 +44,9 @@ def test_create_layout_starts_and_saves_a_new_model(tmp_path: Path, monkeypatch:
         verbose=0,
         gamma=0.995,
         learning_rate=0.001,
-        tensorboard_log=str(Path("tensorboard") / "Gate-level_trindade16_mux21_2DDWave_3x4"),
     )
+    run = Path("tensorboard/Gate-level_trindade16_mux21_2DDWave_3x4/MaskablePPO_1")
+    assert list(run.glob("events.out.tfevents.*"))
     model.learn.assert_called_once_with(total_timesteps=42, log_interval=1, reset_num_timesteps=True)
     model.save.assert_called_once()
     assert Path("models/ppo_Gate-level_trindade16_mux21_2DDWave_3x4.zip").exists()
@@ -174,8 +175,8 @@ def test_routing_fallback_uses_separate_checkpoints(
         model = ppo.load.return_value
     else:
         ppo.load.assert_not_called()
-        assert ppo.call_args.kwargs["tensorboard_log"].endswith("3x4_routing-fallback")
         model = ppo.return_value
+    assert list(Path("tensorboard").glob("*3x4_routing-fallback/MaskablePPO_1/events.out.tfevents.*"))
     model.save.assert_called_once()
     assert fallback.is_file()
 
