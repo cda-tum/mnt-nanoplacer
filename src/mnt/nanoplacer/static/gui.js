@@ -145,6 +145,9 @@
     byId("technology-hint").hidden = !sidb;
     optimize.disabled = clocking.value !== "2DDWave";
     if (optimize.disabled) optimize.checked = false;
+    const plane = byId("plane-baseline");
+    plane.disabled = clocking.value !== "2DDWave";
+    if (plane.disabled) plane.checked = false;
 
     const dimensions = preset();
     minimum.disabled = !dimensions;
@@ -241,6 +244,7 @@
     seedCount.value = config.seed_count ?? 1;
     stopOnSolution.checked = Boolean(config.stop_on_solution);
     optimize.checked = Boolean(config.optimize);
+    byId("plane-baseline").checked = Boolean(config.plane_baseline);
     resume.checked = Boolean(config.resume);
     resumeRunId = config.resume_run_id || null;
     updateSettings();
@@ -260,6 +264,7 @@
       seed_count: Number(seedCount.value),
       stop_on_solution: stopOnSolution.checked,
       optimize: optimize.checked,
+      plane_baseline: byId("plane-baseline").checked,
       minimal_layout_dimension: minimum.checked,
       resume: resume.checked,
       resume_run_id: resumeRunId,
@@ -344,6 +349,7 @@
     drawReward();
     renderLearning();
     renderTarget();
+    renderPlane();
     if (!run) {
       if (seenRunId !== null) {
         seenRunId = null;
@@ -430,6 +436,28 @@
     byId("replay-play").disabled = frames < 2;
     byId("replay-live").textContent = active ? "Live" : "Latest";
     loadPreview();
+  }
+
+  function renderPlane() {
+    const plane = run?.plane_baseline;
+    byId("plane-result").hidden = !plane;
+    if (!plane) return;
+    const comparison = byId("plane-comparison");
+    byId("plane-metrics").hidden = Boolean(plane.error);
+    if (plane.error) {
+      comparison.textContent = plane.error;
+      return;
+    }
+    byId("plane-dimensions").textContent = `${plane.width} × ${plane.height}`;
+    byId("plane-area").textContent = count(plane.area);
+    byId("plane-wires").textContent = `${count(plane.wires)} / ${count(plane.crossings)}`;
+    byId("plane-equivalence").textContent = plane.equivalent === "STRONG" ? "Strong" : "Weak (timing differs)";
+    const delta = run.best_metrics?.area - plane.area;
+    const area = !run.verified_solution || !Number.isFinite(delta) ? "No verified agent layout to compare."
+      : delta === 0 ? "Both layouts use the same area."
+      : `NanoPlaceR uses ${count(Math.abs(delta))} ${delta < 0 ? "fewer" : "more"} ${Math.abs(delta) === 1 ? "tile" : "tiles"} than PLANE.`;
+    const copies = plane.extra_inputs ? ` Tie ${count(plane.extra_inputs)} extra input ${plane.extra_inputs === 1 ? "copy" : "copies"} to the original signals.` : "";
+    comparison.textContent = area + " PLANE uses its own grid without post-layout optimization." + copies;
   }
 
   function renderTarget() {
@@ -892,7 +920,7 @@
     if (automaticSteps.checked && circuitInfo) steps.value = circuitInfo.recommended_timesteps;
     updateSettings();
   });
-  for (const element of [circuit, clocking, technology, minimum, optimize, stopOnSolution, resume]) element.addEventListener("change", updateSettings);
+  for (const element of [circuit, clocking, technology, minimum, optimize, byId("plane-baseline"), stopOnSolution, resume]) element.addEventListener("change", updateSettings);
   for (const element of [width, height, steps, seed, seedCount]) element.addEventListener("input", updateSettings);
   byId("run-history").addEventListener("change", event => selectRun(event.target.value));
   byId("matching-runs").addEventListener("change", renderComparison);

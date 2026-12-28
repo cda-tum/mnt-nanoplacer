@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from mnt.pyfiction import layouts
+from mnt.pyfiction.verification import eq_type, equivalence_checking, gate_level_drvs
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
@@ -55,12 +56,26 @@ def test_preview_preserves_native_layers_edges_and_clocks(clocking_scheme: str) 
         assert cell["phase"] == layout.get_clock_number((cell["x"], cell["y"], cell["z"])) + 1
 
 
+def test_plane_reference_preserves_duplicated_input_mapping(tmp_path: Path) -> None:
+    network = NanoPlacementEnv(function="xor2").network
+    reference = gui_worker.plane_baseline(network, tmp_path)
+    layout = layouts.io.read_fgl_layout(str(tmp_path / "plane.fgl"))
+    assert reference["extra_inputs"] == layout.num_pis() - network.num_pis() == 1
+    assert layout.get_layout_name().startswith("[PLANE copies]")
+    names = [network.get_name(pin) for pin in network.pis()]
+    labels = [layout.get_input_name(i) for i in range(layout.num_pis())]
+    assert any(label.endswith("#P2") for label in labels)
+    mapping = [names.index(label.partition("#P")[0]) for label in labels]
+    assert equivalence_checking(network, layout, input_mapping=mapping) == eq_type.STRONG
+    assert layout.num_crossings() == gate_level_drvs(layout)[1] == 0
+
+
 @pytest.mark.parametrize("complete", [False, True])
 def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    config = CONFIG | {"resume": True, "technology": "QCA"}
+    config = CONFIG | {"resume": True, "technology": "QCA", "plane_baseline": True}
     (tmp_path / "config.json").write_text(json.dumps(config))
 
     def place_known_actions(**kwargs) -> None:
@@ -104,6 +119,8 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     assert status["mean_reward"] is None  # Unmonitored test environments have no episode-return data.
     assert status["reward_window"] == 0
     assert status["reward_history"] == []
+    assert status["plane_baseline"]["equivalent"] == "STRONG"
+    assert (tmp_path / "layouts/plane.fgl").is_file()
     assert status["replay_count"] == (9 if complete else 1)
     assert status["stop_reason"] == "budget"
     if complete:

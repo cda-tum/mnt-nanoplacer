@@ -77,6 +77,7 @@ def test_gui_assets_catalog_and_local_request_protection(local_gui) -> None:
         {"seed_count": 2, "resume": True},
         {"stop_on_solution": "yes"},
         {"optimize": "yes"},
+        {"plane_baseline": 1},
         {"resume": 1},
         {"resume_run_id": "../private"},
         {"resume_run_id": 123},

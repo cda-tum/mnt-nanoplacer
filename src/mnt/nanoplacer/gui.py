@@ -486,6 +486,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         "resume": False,
         "resume_run_id": None,
         "stop_on_solution": False,
+        "plane_baseline": False,
         "seed_count": 1,
     }
     if data.keys() - config.keys():
@@ -503,7 +504,14 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
     if config["clocking_scheme"] not in CLOCKS or config["technology"] not in TECHNOLOGIES:
         msg = "Select a supported technology and clocking scheme."
         raise BadRequest(msg)
-    for key in ("optimize", "minimal_layout_dimension", "resume", "stop_on_solution", "automatic_time_steps"):
+    for key in (
+        "optimize",
+        "minimal_layout_dimension",
+        "resume",
+        "stop_on_solution",
+        "automatic_time_steps",
+        "plane_baseline",
+    ):
         if type(config[key]) is not bool:
             msg = f"{key} must be true or false."
             raise BadRequest(msg)
@@ -511,6 +519,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         config["clocking_scheme"] = "2DDWave"
     if config["clocking_scheme"] != "2DDWave":
         config["optimize"] = False
+        config["plane_baseline"] = False
     if config["minimal_layout_dimension"]:
         dimensions = layout_dimensions.get(config["clocking_scheme"], {}).get(benchmark, {}).get(function)
         if dimensions is None:

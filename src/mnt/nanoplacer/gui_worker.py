@@ -16,6 +16,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from mnt.nanoplacer.main import _save_checkpoint, create_layout
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
+from mnt.nanoplacer.plane import plane_baseline
 from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 
@@ -384,6 +385,15 @@ def run_worker(run_dir: Path) -> int:
         progress.status.update(status="failed", error="Training failed. See worker.log for details.")
         progress.publish()
         return 1
+    # Compare only after recording the agent's elapsed time and saving its checkpoint.
+    if config.get("plane_baseline") and not progress.cancelled:
+        try:
+            network = progress.training_env.get_attr("network")[0]
+            progress.status["plane_baseline"] = plane_baseline(network, run_dir / "layouts")
+        except Exception:
+            traceback.print_exc()
+            progress.status["plane_baseline"] = {"error": "PLANE could not finish. See worker.log for details."}
+        _write_json(run_dir / "status.json", progress.status)
     return 0
 
 
