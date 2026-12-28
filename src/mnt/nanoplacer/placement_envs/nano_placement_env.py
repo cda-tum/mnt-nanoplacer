@@ -7,8 +7,11 @@ from typing import TYPE_CHECKING
 import gymnasium as gym
 import numpy as np
 
-from mnt import pyfiction
 from mnt.nanoplacer.placement_envs.utils import create_action_list, layout_dimensions, map_to_multidiscrete
+from mnt.pyfiction import layouts, physical_design, verification
+from mnt.pyfiction.layouts import io as layout_io
+from mnt.pyfiction.physical_design import path_finding
+from mnt.pyfiction.qca import io as qca_io
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,7 +45,6 @@ class NanoPlacementEnv(gym.Env):
             msg = "Layout dimensions must be positive"
             raise ValueError(msg)
 
-        self.last_pos = None
         self.technology = technology
         self.clocking_scheme = (
             "2DDWave"
@@ -53,12 +55,8 @@ class NanoPlacementEnv(gym.Env):
         self.layout_width = layout_width
         self.layout_height = layout_height
 
-        self.layout = pyfiction.cartesian_obstruction_layout(
-            pyfiction.cartesian_gate_layout(
-                (self.layout_width - 1, self.layout_height - 1, 1),
-                self.clocking_scheme,
-            )
-        )
+        self.layout = layouts.cartesian_gate_layout((self.layout_width, self.layout_height, 2), self.clocking_scheme)
+        self._routing_obstructions = layouts.obstructions()
 
         self.benchmark = benchmark
         self.function = function
@@ -80,7 +78,7 @@ class NanoPlacementEnv(gym.Env):
         self.current_po = 0
 
         self.placement_possible = True
-        self.node_dict: dict[int, int] = {}
+        self.node_dict: dict[int, layouts.layout_object_id] = {}
         self.max_placed_nodes = 0
         self.current_tries = 0
         self.max_tries = 0
@@ -113,12 +111,8 @@ class NanoPlacementEnv(gym.Env):
 
         :return:           Current observation (node to be placed next)"""
         super().reset(seed=seed)
-        self.layout = pyfiction.cartesian_obstruction_layout(
-            pyfiction.cartesian_gate_layout(
-                (self.layout_width - 1, self.layout_height - 1, 1),
-                self.clocking_scheme,
-            )
-        )
+        self.layout = layouts.cartesian_gate_layout((self.layout_width, self.layout_height, 2), self.clocking_scheme)
+        self._routing_obstructions = layouts.obstructions()
 
         self.current_node = 0
         self.current_pi = 0
@@ -130,7 +124,6 @@ class NanoPlacementEnv(gym.Env):
 
         observation = self.current_node
 
-        self.last_pos = None
         self.max_tries = 0
         self.tried_positions.clear()
         self._action_mask_count = None
@@ -170,111 +163,59 @@ class NanoPlacementEnv(gym.Env):
             done = True
             reward = 0.0
         else:
-            placed_node = False
-            if self.node_to_action[self.actions[self.current_node]] == "INPUT":
-                self.layout.create_pi(self.pi_names[self.current_pi], (x, y))
-                placed_node = True
+            action_node = self.actions[self.current_node]
+            gate = self.node_to_action[action_node]
+            if gate == "INPUT":
+                self.node_dict[action_node] = self.layout.create_pi(self.pi_names[self.current_pi], (x, y))
                 self.current_pi += 1
-            elif self.node_to_action[self.actions[self.current_node]] in [
-                "AND",
-                "OR",
-                "XOR",
-            ]:
+                placed_node = True
+            elif gate in {"AND", "OR", "XOR", "INV", "FAN-OUT", "BUF", "OUTPUT"}:
                 if self.current_tries == 0:
                     self.max_tries = mask_count if mask_count is not None else sum(self.action_masks())
                     self._action_mask_count = None
                 self.tried_positions.add((x, y))
 
-                layout_node_1 = self.node_dict[preceding_nodes[0]]
-                layout_tile_1 = self.layout.get_tile(layout_node_1)
-                signal_1 = self.layout.make_signal(layout_node_1)
-
-                layout_node_2 = self.node_dict[preceding_nodes[1]]
-                layout_tile_2 = self.layout.get_tile(layout_node_2)
-                signal_2 = self.layout.make_signal(layout_node_2)
-
-                if self.current_tries == 0:
-                    self.place_node_with_2_inputs(x=x, y=y, signal_1=signal_1, signal_2=signal_2)
-                    self.layout.move_node(self.layout.get_node((x, y)), (x, y), [])
+                inputs = tuple(self.node_dict[node] for node in preceding_nodes)
+                source_tile = self.layout.get_tile(inputs[0])
+                if len(inputs) == 2:
+                    second_tile = self.layout.get_tile(inputs[1])
+                    first_path, second_path = self._two_input_paths(source_tile, second_tile, (x, y))
+                    if self.routing_fallback and first_path and not second_path:
+                        second_path, first_path = self._two_input_paths(second_tile, source_tile, (x, y))
+                    paths = (first_path, second_path)
                 else:
-                    self.layout.move_node(self.layout.get_node(self.last_pos), (x, y), [])
+                    paths = (self._find_path(source_tile, (x, y)),)
 
-                self.last_pos = (x, y)
-
-                path_node_1, path_node_2 = self._two_input_paths(layout_tile_1, layout_tile_2, (x, y))
-                if self.routing_fallback and path_node_1 and not path_node_2:
-                    path_node_2, path_node_1 = self._two_input_paths(layout_tile_2, layout_tile_1, (x, y))
-                if path_node_1 and path_node_2:
-                    placed_node = True
-                    self.current_tries = 0
-                    pyfiction.route_path(self.layout, path_node_1)
-                    pyfiction.route_path(self.layout, path_node_2)
-                    for el in path_node_2:
-                        self.occupied_tiles[el.x][el.y] = 1
-                    for el in path_node_1:
-                        self.occupied_tiles[el.x][el.y] = 1
-                else:
-                    self.current_tries += 1
-
-                if self.current_tries == self.max_tries:
-                    self.placement_possible = False
-
-            elif self.node_to_action[self.actions[self.current_node]] in [
-                "INV",
-                "FAN-OUT",
-                "BUF",
-                "OUTPUT",
-            ]:
-                if self.current_tries == 0:
-                    self.max_tries = mask_count if mask_count is not None else sum(self.action_masks())
-                    self._action_mask_count = None
-                self.tried_positions.add((x, y))
-
-                layout_node = self.node_dict[preceding_nodes[0]]
-                layout_tile = self.layout.get_tile(layout_node)
-                signal = self.layout.make_signal(layout_node)
-
-                if self.current_tries == 0:
-                    self.place_node_with_1_input(x, y, signal)
-                    self.layout.move_node(self.layout.get_node((x, y)), (x, y), [])
-
-                else:
-                    self.layout.move_node(self.layout.get_node(self.last_pos), (x, y), [])
-                self.last_pos = (x, y)
-
-                params = pyfiction.a_star_params()
-                params.crossings = True
-                path = pyfiction.a_star(self.layout, layout_tile, (x, y), params)
-
-                if len(path) == 0:
-                    self.current_tries += 1
-                else:
-                    pyfiction.route_path(self.layout, path)
-                    placed_node = True
-                    if self.node_to_action[self.actions[self.current_node]] == "OUTPUT":
+                # A* can target an empty tile. Failed attempts leave no placeholder to move or disconnect.
+                placed_node = all(paths)
+                if placed_node:
+                    if len(inputs) == 2:
+                        destination = self.place_node_with_2_inputs(x, y, inputs[0], inputs[1])
+                    else:
+                        destination = self.place_node_with_1_input(x, y, inputs[0])
+                    self.node_dict[action_node] = destination
+                    for index, path in enumerate(paths):
+                        physical_design.route_path(self.layout, path, layouts.layout_input_port(destination, index))
+                        for wire in path[1:-1]:
+                            self.occupied_tiles[wire.x][wire.y] = 1
+                    if gate == "OUTPUT":
                         self.current_po += 1
                     self.current_tries = 0
-                    for fanins in self.layout.fanins((x, y)):
-                        fanin = fanins
-                        while fanin != layout_tile:
-                            self.layout.obstruct_coordinate(fanin)
-                            self.occupied_tiles[fanin.x][fanin.y] = 1
-                            fanin = self.layout.fanins(fanin)[0]
-
-                if self.current_tries == self.max_tries:
-                    self.placement_possible = False
+                else:
+                    self.current_tries += 1
+                    if self.current_tries == self.max_tries:
+                        self.placement_possible = False
             else:
-                msg = f"Not a valid node: {self.node_to_action[self.actions[self.current_node]]}"
+                msg = f"Not a valid node: {gate}"
                 raise ValueError(msg)
-
-            self.node_dict[self.actions[self.current_node]] = self.layout.get_node((x, y))
 
             if placed_node:
                 self.current_node += 1
                 self.tried_positions.clear()
                 self.occupied_tiles[x][y] = 1
-                self.layout.obstruct_coordinate((x, y, 0))
-                self.layout.obstruct_coordinate((x, y, 1))
+                # A partially connected fanout looks like a crossable wire until its second output is routed.
+                if gate in {"FAN-OUT", "BUF"}:
+                    self._routing_obstructions.obstruct_coordinate((x, y, 1))
 
             reward, done = self.calculate_reward(
                 x=x,
@@ -297,35 +238,22 @@ class NanoPlacementEnv(gym.Env):
         )
         return observation, reward, done, False, info
 
+    def _find_path(self, source, target):
+        return path_finding.a_star(self.layout, source, target, crossings=True, obstructions=self._routing_obstructions)
+
     def _two_input_paths(self, source_1, source_2, target):
-        """Try one routing order, undoing temporary obstructions on failure."""
-        params = pyfiction.a_star_params()
-        params.crossings = True
-        path_1 = pyfiction.a_star(self.layout, source_1, target, params)
+        """Reserve the first route only for the second search, leaving the layout unchanged."""
+        path_1 = self._find_path(source_1, target)
         if not path_1:
             return path_1, []
-        # Keep legacy behavior by default. Retrying must preserve existing marks,
-        # including occupied source/target tiles, before trying the other order.
-        temporary = (
-            [coordinate for coordinate in path_1 if not self.layout.is_obstructed_coordinate(coordinate)]
-            if self.routing_fallback
-            else path_1
-        )
-        for coordinate in temporary:
-            self.layout.obstruct_coordinate(coordinate)
-        path_2 = []
+        reserved = path_1[1:-1]
         try:
-            path_2 = pyfiction.a_star(self.layout, source_2, target, params)
+            for coordinate in reserved:
+                self._routing_obstructions.obstruct_coordinate(coordinate)
+            path_2 = self._find_path(source_2, target)
         finally:
-            if not path_2:
-                for coordinate in temporary:
-                    self.layout.clear_obstructed_coordinate(coordinate)
-        if path_2:
-            if self.routing_fallback:
-                for coordinate in path_1:
-                    self.layout.obstruct_coordinate(coordinate)
-            for coordinate in path_2:
-                self.layout.obstruct_coordinate(coordinate)
+            for coordinate in reserved:
+                self._routing_obstructions.clear_obstructed_coordinate(coordinate)
         return path_1, path_2
 
     def save_layout(self) -> None:
@@ -335,21 +263,19 @@ class NanoPlacementEnv(gym.Env):
         output_dir.mkdir(parents=True, exist_ok=True)
 
         if self.technology.lower() == "qca":
-            cell_layout = pyfiction.apply_qca_one_library(self.layout)
-            params = pyfiction.write_qca_layout_svg_params()
-            params.simple = len(self.actions) > 200
+            cell_layout = physical_design.apply_qca_one_library(self.layout)
             path = output_dir / f"{self.function}_{self.clocking_scheme}_qca.svg"
-            pyfiction.write_qca_layout_svg(cell_layout, str(path), params)
+            qca_io.write_qca_layout_svg(cell_layout, str(path), simple=len(self.actions) > 200)
         elif self.technology.lower() == "sidb":
-            hex_layout = pyfiction.hexagonalization(self.layout)
+            hex_layout = physical_design.hexagonalization(self.layout)
             path = output_dir / f"{self.function}_ROW_sidb.dot"
-            pyfiction.write_dot_layout(hex_layout, str(path))
+            layout_io.write_dot_layout(hex_layout, str(path))
         elif self.technology.lower() == "gate-level":
             path = output_dir / (
                 f"{self.function}_ONE_{self.clocking_scheme}_NanoPlaceR_"
                 f"{'Un' if not self.optimize else ''}Opt_UnOrd_area.fgl"
             )
-            pyfiction.write_fgl_layout(
+            layout_io.write_fgl_layout(
                 self.layout,
                 str(path),
             )
@@ -357,46 +283,29 @@ class NanoPlacementEnv(gym.Env):
             msg = f"Not a supported technology: {self.technology}"
             raise ValueError(msg)
 
-    def place_node_with_1_input(self, x: int, y: int, signal: int) -> None:
+    def place_node_with_1_input(self, x: int, y: int, signal: layouts.layout_object_id) -> layouts.layout_object_id:
         """Place gate with a single input on a Cartesian grid."""
         if self.node_to_action[self.actions[self.current_node]] == "INV":
-            self.layout.create_not(signal, (x, y))
-        elif self.node_to_action[self.actions[self.current_node]] in ("FAN-OUT", "BUF"):
-            self.layout.create_buf(signal, (x, y))
-        elif self.node_to_action[self.actions[self.current_node]] == "OUTPUT":
-            self.layout.create_po(
-                signal,
-                self.po_names[self.current_po],
-                (x, y),
-            )
-        else:
-            msg = "Current node does not have exactly one input"
-            raise ValueError(msg)
+            return self.layout.create_not(signal, (x, y))
+        if self.node_to_action[self.actions[self.current_node]] in ("FAN-OUT", "BUF"):
+            return self.layout.create_buf(signal, (x, y))
+        if self.node_to_action[self.actions[self.current_node]] == "OUTPUT":
+            return self.layout.create_po(signal, self.po_names[self.current_po], (x, y))
+        msg = "Current node does not have exactly one input"
+        raise ValueError(msg)
 
-    def place_node_with_2_inputs(self, x: int, y: int, signal_1: int, signal_2: int) -> None:
+    def place_node_with_2_inputs(
+        self, x: int, y: int, signal_1: layouts.layout_object_id, signal_2: layouts.layout_object_id
+    ) -> layouts.layout_object_id:
         """Place gate with two inputs on a Cartesian grid."""
         if self.node_to_action[self.actions[self.current_node]] == "AND":
-            self.layout.create_and(
-                signal_1,
-                signal_2,
-                (x, y),
-            )
-        elif self.node_to_action[self.actions[self.current_node]] == "OR":
-            self.layout.create_or(
-                signal_1,
-                signal_2,
-                (x, y),
-            )
-
-        elif self.node_to_action[self.actions[self.current_node]] == "XOR":
-            self.layout.create_xor(
-                signal_1,
-                signal_2,
-                (x, y),
-            )
-        else:
-            msg = "Current node does not have exactly two inputs"
-            raise ValueError(msg)
+            return self.layout.create_and(signal_1, signal_2, (x, y))
+        if self.node_to_action[self.actions[self.current_node]] == "OR":
+            return self.layout.create_or(signal_1, signal_2, (x, y))
+        if self.node_to_action[self.actions[self.current_node]] == "XOR":
+            return self.layout.create_xor(signal_1, signal_2, (x, y))
+        msg = "Current node does not have exactly two inputs"
+        raise ValueError(msg)
 
     def action_masks(self) -> list[bool]:
         """Calculate action mask based on current partial placement.
@@ -493,13 +402,10 @@ class NanoPlacementEnv(gym.Env):
                 possible_positions_nodes = np.zeros([self.layout_width, self.layout_height], dtype=int)
 
         for node in self.node_dict:
-            if self.current_tries and node == self.actions[self.current_node]:
-                # This unrouted placeholder will move on the next attempt; it is not a placed gate.
-                continue
             if (
                 not self.layout.is_po_tile(self.layout.get_tile(self.node_dict[node]))
                 and self.layout.fanout_size(self.node_dict[node]) == 0
-            ) or (self.layout.fanout_size(self.node_dict[node]) == 1 and self.network.is_fanout(node)):
+            ) or (self.layout.fanout_size(self.node_dict[node]) == 1 and self.node_to_action[node] == "FAN-OUT"):
                 possible = False
                 tile = self.layout.get_tile(self.node_dict[node])
                 for zone in self.layout.outgoing_clocked_zones(tile):
@@ -513,11 +419,9 @@ class NanoPlacementEnv(gym.Env):
                             and zone.x != self.layout_width
                             and zone.y != self.layout_height
                         )
-                        and self.layout.get_node((zone.x, zone.y, 0)) not in self.node_dict.values()
+                        and self.layout.find_object((zone.x, zone.y, 0)) not in self.node_dict.values()
                     ):
                         possible = True
-                params = pyfiction.a_star_params()
-                params.crossings = True
 
                 width = self.layout_width + 1
                 height = self.layout_height + 1
@@ -526,7 +430,7 @@ class NanoPlacementEnv(gym.Env):
                         width += 1
                     elif ((self.layout_height + 1) % 4) == 2:
                         height += 1
-                self.layout.resize((width - 1, height - 1, 1))
+                self.layout.resize((width, height, 2))
                 if self.clocking_scheme.upper() in ("USE", "RES", "ESR"):
                     goals = []
                     if (width % 2 == 0) and (height % 2 == 0):
@@ -541,33 +445,14 @@ class NanoPlacementEnv(gym.Env):
                     else:
                         msg = "Unable to determine a routing goal"
                         raise ValueError(msg)
-                    possible = any(pyfiction.a_star(self.layout, tile, goal, params) for goal in goals)
-                elif (
-                    self.clocking_scheme.upper() == "2DDWAVE"
-                    and possible
-                    and (
-                        len(
-                            pyfiction.a_star(
-                                self.layout,
-                                tile,
-                                (
-                                    min(
-                                        self.layout_width,
-                                        self.layout_mask_width,
-                                    ),
-                                    min(
-                                        self.layout_height,
-                                        self.layout_mask_height,
-                                    ),
-                                ),
-                                params,
-                            )
-                        )
-                        == 0
+                    possible = any(self._find_path(tile, goal) for goal in goals)
+                elif self.clocking_scheme.upper() == "2DDWAVE" and possible:
+                    goal = (
+                        min(self.layout_width, self.layout_mask_width),
+                        min(self.layout_height, self.layout_mask_height),
                     )
-                ):
-                    possible = False
-                self.layout.resize((self.layout_width - 1, self.layout_height - 1, 1))
+                    possible = bool(self._find_path(tile, goal))
+                self.layout.resize((self.layout_width, self.layout_height, 2))
 
                 if not possible:
                     self.placement_possible = False
@@ -608,33 +493,31 @@ class NanoPlacementEnv(gym.Env):
         metrics = {}
         equivalent = None
         if complete:
-            initial_width, initial_height = self.layout.x() + 1, self.layout.y() + 1
+            initial_width, initial_height = self.layout.width(), self.layout.height()
             target_equivalent = None
             if not self.target_reproduced and self.reported_dimensions == [initial_width, initial_height]:
                 # A smaller optimized result alone does not prove the reported starting grid.
-                stats = pyfiction.equivalence_checking_stats()
-                target_equivalent = pyfiction.equivalence_checking(self.layout, self.network, stats).name
+                target_equivalent = verification.equivalence_checking(self.layout, self.network).name
                 if target_equivalent in {"STRONG", "WEAK"}:
                     output = Path("layouts")
                     output.mkdir(parents=True, exist_ok=True)
                     target = output / f"{self.function}_{self.clocking_scheme}_reported_target.fgl"
                     temporary = target.with_suffix(".tmp.fgl")
-                    pyfiction.write_fgl_layout(self.layout, str(temporary))
+                    layout_io.write_fgl_layout(self.layout, str(temporary))
                     temporary.replace(target)
                     self.target_reproduced = True
                     self.target_equivalent = target_equivalent
             if self.optimize:
-                pyfiction.post_layout_optimization(self.layout)
+                physical_design.post_layout_optimization(self.layout)
             if target_equivalent is not None and not self.optimize:
                 equivalent = target_equivalent
             else:
-                stats = pyfiction.equivalence_checking_stats()
-                equivalent = pyfiction.equivalence_checking(self.layout, self.network, stats).name
+                equivalent = verification.equivalence_checking(self.layout, self.network).name
             self._candidate_verified = equivalent in {"STRONG", "WEAK"}
             metrics = {
-                "width": self.layout.x() + 1,
-                "height": self.layout.y() + 1,
-                "area": (self.layout.x() + 1) * (self.layout.y() + 1),
+                "width": self.layout.width(),
+                "height": self.layout.height(),
+                "area": self.layout.width() * self.layout.height(),
                 "wires": self.layout.num_wires(),
                 "crossings": self.layout.num_crossings(),
                 "initial_width": initial_width,

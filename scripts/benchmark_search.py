@@ -1,9 +1,9 @@
 """Compare a checked-out environment with a Git baseline, without changing training settings.
 
-Example: python scripts/benchmark_search.py --baseline-ref 80892fd --trace-steps 0 --seconds 30 --output /tmp/search-benchmark
+Example: python scripts/benchmark_search.py --baseline-ref HEAD --trace-steps 0 --routing-fallback --seconds 30 --output /tmp/search-benchmark
 The timer includes PPO updates, but excludes model initialization. A native call or PPO
-update can overrun the deadline; actual elapsed time is always reported. Baselines
-80892fd and 0511ba1 retain only their first completed candidate, not every episode's best.
+update can overrun the deadline; actual elapsed time is always reported. Use a baseline
+that supports the installed pyfiction API.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import hashlib
 import json
 import platform
 import subprocess
+import sys
 from contextlib import chdir
 from functools import partial
 from importlib.metadata import version
@@ -25,11 +26,9 @@ import torch
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.callbacks import BaseCallback
 
-import mnt
-
-# Prefer this checkout, including when pyfiction's regular namespace package is installed.
+# Prefer this checkout in the shared mnt namespace.
 ROOT = Path(__file__).resolve().parents[1]
-mnt.__path__.insert(0, str(ROOT / "src" / "mnt"))
+sys.path.insert(0, str(ROOT / "src"))
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv  # noqa: E402
 from mnt.nanoplacer.placement_envs.utils import layout_dimensions  # noqa: E402
@@ -64,13 +63,15 @@ def layout_state(env: NanoPlacementEnv) -> tuple:
     """Include routing topology, not just occupied tiles or a rendered preview."""
     layout = env.layout
     cells = []
-    for y in range(layout.y() + 1):
-        for x in range(layout.x() + 1):
-            for z in range(layout.z() + 1):
+    for y in range(layout.height()):
+        for x in range(layout.width()):
+            for z in range(layout.layers()):
                 tile = (x, y, z)
-                if not layout.is_empty_tile(tile):
-                    cells.append((tile, layout.get_node(tile), tuple((f.x, f.y, f.z) for f in layout.fanins(tile))))
-    return (layout.x(), layout.y(), tuple(cells))
+                node = layout.find_object(tile)
+                if node is not None:
+                    fanins = tuple((f.x, f.y, f.z) for f in layout.incoming_data_flow(tile))
+                    cells.append((tile, node.index, node.generation, fanins))
+    return (layout.width(), layout.height(), tuple(cells))
 
 
 def verify_trace(baseline: type, candidate: type, circuit: str, seed: int, steps: int, output: Path) -> dict:
@@ -141,9 +142,9 @@ class Budget(BaseCallback):
                 self.first_solution_seconds = monotonic() - self.started
             layout = env.layout
             quality = {
-                "area": (layout.x() + 1) * (layout.y() + 1),
-                "width": layout.x() + 1,
-                "height": layout.y() + 1,
+                "area": layout.width() * layout.height(),
+                "width": layout.width(),
+                "height": layout.height(),
                 "wires": layout.num_wires(),
                 "crossings": layout.num_crossings(),
                 "equivalent": env.equivalent,

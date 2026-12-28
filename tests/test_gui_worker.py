@@ -4,11 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mnt.pyfiction import layouts
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from mnt import pyfiction
 from mnt.nanoplacer import gui_worker, main
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 
@@ -28,7 +28,7 @@ CONFIG = {
 
 @pytest.mark.parametrize("clocking_scheme", ["2DDWave", "USE", "RES", "ESR"])
 def test_preview_preserves_native_layers_edges_and_clocks(clocking_scheme: str) -> None:
-    layout = pyfiction.cartesian_gate_layout((2, 2, 1), clocking_scheme)
+    layout = layouts.cartesian_gate_layout((3, 3, 2), clocking_scheme)
     first = layout.create_pi("a", (0, 0, 0))
     upper = layout.create_buf(first, (1, 0, 1))  # No ground-layer gate below this wire.
     layout.create_po(upper, "y", (2, 0, 0))
@@ -120,7 +120,7 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(gui_worker, "MAX_REPLAY_FRAMES", 4)
-    layout = pyfiction.cartesian_gate_layout((1, 0, 0), "2DDWave")
+    layout = layouts.cartesian_gate_layout((2, 1, 1), "2DDWave")
     source = layout.create_pi("a", (0, 0, 0))
     layout.create_po(source, "y", (1, 0, 0))
     env = SimpleNamespace(

@@ -4,10 +4,13 @@ from unittest.mock import Mock, patch
 
 import pytest
 from gymnasium.utils.env_checker import check_env
+from mnt.pyfiction import layouts, verification
+from mnt.pyfiction.layouts import io as layout_io
+from mnt.pyfiction.networks import io as network_io
+from mnt.pyfiction.physical_design import path_finding
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from mnt import pyfiction
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils import map_to_discrete
 
@@ -78,8 +81,8 @@ def test_save_layout_dispatches_by_technology(
 
     env.technology = "QCA"
     with (
-        patch("mnt.pyfiction.apply_qca_one_library") as apply_qca,
-        patch("mnt.pyfiction.write_qca_layout_svg") as write_qca,
+        patch("mnt.pyfiction.physical_design.apply_qca_one_library") as apply_qca,
+        patch("mnt.pyfiction.qca.io.write_qca_layout_svg") as write_qca,
     ):
         env.save_layout()
     apply_qca.assert_called_once_with(env.layout)
@@ -87,15 +90,15 @@ def test_save_layout_dispatches_by_technology(
 
     env.technology = "SiDB"
     with (
-        patch("mnt.pyfiction.hexagonalization") as hexagonalization,
-        patch("mnt.pyfiction.write_dot_layout") as write_dot,
+        patch("mnt.pyfiction.physical_design.hexagonalization") as hexagonalization,
+        patch("mnt.pyfiction.layouts.io.write_dot_layout") as write_dot,
     ):
         env.save_layout()
     hexagonalization.assert_called_once_with(env.layout)
     assert write_dot.call_args.args[1] == str(Path("layouts/mux21_ROW_sidb.dot"))
 
     env.technology = "Gate-level"
-    with patch("mnt.pyfiction.write_fgl_layout") as write_fgl:
+    with patch("mnt.pyfiction.layouts.io.write_fgl_layout") as write_fgl:
         env.save_layout()
     assert write_fgl.call_args.args[1] == str(Path("layouts/mux21_ONE_2DDWave_NanoPlaceR_Opt_UnOrd_area.fgl"))
 
@@ -195,9 +198,10 @@ def test_reported_target_is_verified_and_saved_before_optimization(tmp_path, mon
     assert target_env.target_reproduced
     assert target_env.target_equivalent == "STRONG"
     target_file = tmp_path / "layouts/mux21_2DDWave_reported_target.fgl"
-    layout = pyfiction.read_cartesian_fgl_layout(str(target_file))
-    assert (layout.x() + 1, layout.y() + 1) == (4, 3)
-    assert pyfiction.equivalence_checking(layout, target_env.network).name == "STRONG"
+    layout = layout_io.read_fgl_layout(str(target_file))
+    assert (layout.width(), layout.height()) == (4, 3)
+    assert not layout.obstructed_coordinates()
+    assert verification.equivalence_checking(layout, target_env.network).name == "STRONG"
     target_env.reset()
     assert target_env.target_reproduced, "Later episodes must not erase a proven target."
 
@@ -208,10 +212,10 @@ def test_optimized_success_does_not_prove_an_unverified_reported_grid(env, tmp_p
     env.reported_dimensions = [3, 4]
     with (
         patch(
-            "mnt.pyfiction.equivalence_checking",
+            "mnt.pyfiction.verification.equivalence_checking",
             side_effect=[SimpleNamespace(name="NO"), SimpleNamespace(name="STRONG")],
         ),
-        patch("mnt.pyfiction.post_layout_optimization"),
+        patch("mnt.pyfiction.physical_design.post_layout_optimization"),
         patch.object(env, "save_layout"),
     ):
         env.calculate_reward(0, 0, placed_node=True)
@@ -266,11 +270,10 @@ def test_action_masks_accept_all_four_edges_for_use_outputs() -> None:
     )
     use_env.current_node = len(use_env.actions) - 1
     predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.layout.create_pi("source", (2, 2))
-    use_env.node_dict[predecessor] = use_env.layout.get_node((2, 2))
+    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 2))
     use_env.occupied_tiles[2, 2] = 1
 
-    with patch("mnt.pyfiction.a_star", return_value=[object()]):
+    with patch("mnt.pyfiction.physical_design.path_finding.a_star", return_value=[object()]):
         masks = use_env.action_masks()
 
     assert sum(masks) == 16
@@ -289,10 +292,9 @@ def test_action_masks_use_height_for_rectangular_routing_goal() -> None:
     )
     use_env.current_node = len(use_env.actions) - 1
     predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.layout.create_pi("source", (2, 1))
-    use_env.node_dict[predecessor] = use_env.layout.get_node((2, 1))
+    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 1))
 
-    with patch("mnt.pyfiction.a_star", return_value=[object()]) as a_star:
+    with patch("mnt.pyfiction.physical_design.path_finding.a_star", return_value=[object()]) as a_star:
         use_env.action_masks()
 
     assert a_star.call_args.args[2] == (0, 3)
@@ -310,10 +312,9 @@ def test_action_masks_accept_any_reachable_routing_goal() -> None:
     )
     use_env.current_node = len(use_env.actions) - 1
     predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.layout.create_pi("source", (2, 1))
-    use_env.node_dict[predecessor] = use_env.layout.get_node((2, 1))
+    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 1))
 
-    with patch("mnt.pyfiction.a_star", side_effect=([object()], [])):
+    with patch("mnt.pyfiction.physical_design.path_finding.a_star", side_effect=([object()], [])):
         use_env.action_masks()
 
     assert use_env.placement_possible is True
@@ -342,8 +343,8 @@ def test_failed_corner_placement_can_retry_and_complete(tmp_path, monkeypatch) -
     monkeypatch.chdir(tmp_path)
     circuit = tmp_path / "and.v"
     circuit.write_text("module top(a, b, f);\ninput a, b;\noutput f;\nassign f = a & b;\nendmodule\n")
-    network = pyfiction.read_technology_network(str(circuit))
-    with patch("mnt.pyfiction.read_technology_network", return_value=network):
+    network = network_io.read_network(str(circuit))
+    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
         retry_env = NanoPlacementEnv(
             layout_width=4, layout_height=3, technology="Gate-level", optimize=False, verbose=0
         )
@@ -369,8 +370,8 @@ def test_output_mask_keeps_routes_from_row_and_column_zero(tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)
     circuit = tmp_path / "buffer.v"
     circuit.write_text("module top(a, f);\ninput a;\noutput f;\nassign f = a;\nendmodule\n")
-    network = pyfiction.read_technology_network(str(circuit))
-    with patch("mnt.pyfiction.read_technology_network", return_value=network):
+    network = network_io.read_network(str(circuit))
+    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
         output_env = NanoPlacementEnv(
             layout_width=4, layout_height=3, technology="Gate-level", optimize=False, verbose=0
         )
@@ -396,8 +397,8 @@ def test_reverse_routing_preserves_inputs_and_failed_obstructions(
     monkeypatch.chdir(tmp_path)
     circuit = tmp_path / "and.v"
     circuit.write_text("module top(a, b, f);\ninput a, b;\noutput f;\nassign f = a & b;\nendmodule\n")
-    network = pyfiction.read_technology_network(str(circuit))
-    with patch("mnt.pyfiction.read_technology_network", return_value=network):
+    network = network_io.read_network(str(circuit))
+    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
         routing_env = NanoPlacementEnv(
             layout_width=6,
             layout_height=3,
@@ -410,33 +411,34 @@ def test_reverse_routing_preserves_inputs_and_failed_obstructions(
     for pi in routing_env.actions[:2]:
         routing_env.step(1 if pi == routing_env._preceding_nodes[2][0] else 6)
     layout = routing_env.layout
+    layout.obstruct_coordinate((1, 0))  # An explicit mark hidden by the occupied input tile.
     layout.obstruct_coordinate((5, 2, 1))  # An unrelated, pre-existing empty-tile mark.
     if blocked:
         layout.obstruct_coordinate((3, 0))  # Also blocks the alternative path for a.
     before = {
         (x, y, z): layout.is_obstructed_coordinate((x, y, z)) for x in range(6) for y in range(3) for z in range(2)
     }
-    native_a_star = pyfiction.a_star
+    native_a_star = path_finding.a_star
     route_sources = []
 
-    def first_route_conflict(current_layout, source, target, params):
+    def first_route_conflict(current_layout, source, target, **kwargs):
         if target == (4, 1):
             route_sources.append((source.x, source.y))
             if len(route_sources) == 1:
                 # Pin one valid path instead of relying on native equal-cost tie-breaking.
-                return [pyfiction.offset_coordinate(x, y, 0) for x, y in ((1, 0), (2, 0), (2, 1), (3, 1), (4, 1))]
-        return native_a_star(current_layout, source, target, params)
+                return [layouts.coordinate(x, y, 0) for x, y in ((1, 0), (2, 0), (2, 1), (3, 1), (4, 1))]
+        return native_a_star(current_layout, source, target, **kwargs)
 
-    with patch("mnt.pyfiction.a_star", side_effect=first_route_conflict):
+    with patch("mnt.pyfiction.physical_design.path_finding.a_star", side_effect=first_route_conflict):
         routing_env.step(10)  # AND at (4, 1); only the first route is controlled.
     assert route_sources == [(1, 0), (0, 1)] + ([(0, 1), (1, 0)] if fallback else [])
     if fallback and not blocked:
         assert routing_env.current_node == 3
         ancestors = []
-        for fanin in layout.fanins((4, 1)):
+        for fanin in layout.incoming_data_flow((4, 1)):
             ancestor = fanin
-            while not layout.is_pi(layout.get_node(ancestor)):
-                ancestor = layout.fanins(ancestor)[0]
+            while not layout.is_pi(layout.find_object(ancestor)):
+                ancestor = layout.incoming_data_flow(ancestor)[0]
             ancestors.append((ancestor.x, ancestor.y, ancestor.z))
         assert sorted(ancestors) == [(0, 1, 0), (1, 0, 0)]
         routing_env.step(11)  # PO at (5, 1).
@@ -446,10 +448,9 @@ def test_reverse_routing_preserves_inputs_and_failed_obstructions(
         assert routing_env.current_tries == 1
         if fallback:
             for coordinate, obstructed in before.items():
-                if coordinate != (4, 1, 0):  # The failed gate itself was just placed here.
-                    assert layout.is_obstructed_coordinate(coordinate) == obstructed
+                assert layout.is_obstructed_coordinate(coordinate) == obstructed
             # Moving a PI exposes its explicit mark, otherwise hidden by occupancy.
-            layout.move_node(layout.get_node((1, 0)), (5, 2), [])
+            layout.move_object(layout.find_object((1, 0)), (5, 2))
             assert layout.is_obstructed_coordinate((1, 0))
 
 
@@ -472,20 +473,22 @@ def test_calculate_reward_is_deterministic_and_quiet(env: NanoPlacementEnv, caps
 def test_later_verified_candidates_improve_area_then_wires_then_crossings(env: NanoPlacementEnv) -> None:
     env.current_node = len(env.actions)
     env.layout = Mock()
-    env.layout.x.return_value = 3
-    env.layout.y.return_value = 3
+    env.layout.width.return_value = 4
+    env.layout.height.return_value = 4
     env.layout.num_wires.return_value = 8
     env.layout.num_crossings.return_value = 2
     snapshots = []
     env.on_best = lambda current: snapshots.append(dict(current.best_metrics))
     with (
-        patch("mnt.pyfiction.post_layout_optimization"),
-        patch("mnt.pyfiction.equivalence_checking", return_value=SimpleNamespace(name="STRONG")) as equivalence,
+        patch("mnt.pyfiction.physical_design.post_layout_optimization"),
+        patch(
+            "mnt.pyfiction.verification.equivalence_checking", return_value=SimpleNamespace(name="STRONG")
+        ) as equivalence,
         patch.object(env, "save_layout") as save,
     ):
         env.calculate_reward(0, 0, placed_node=True)
         first_solution_time = env.first_solution_time
-        env.layout.x.return_value = 2
+        env.layout.width.return_value = 3
         env.calculate_reward(0, 0, placed_node=True)
         env.layout.num_wires.return_value = 7
         env.calculate_reward(0, 0, placed_node=True)
@@ -515,7 +518,7 @@ def test_failed_equivalence_never_exports_or_hides_later_verified_solution(env: 
     env.on_best = lambda current: snapshots.append((current.equivalent, current.verified_solution))
     with (
         patch(
-            "mnt.pyfiction.equivalence_checking",
+            "mnt.pyfiction.verification.equivalence_checking",
             side_effect=[SimpleNamespace(name=name) for name in ("NO", "WEAK", "NO")],
         ),
         patch.object(env, "save_layout") as save,

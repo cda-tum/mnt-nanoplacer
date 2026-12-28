@@ -5,7 +5,8 @@ from pathlib import Path
 
 import networkx as nx
 
-from mnt import pyfiction
+from mnt.pyfiction import networks, synthesis
+from mnt.pyfiction.networks import io as network_io
 
 MAX_TIMESTEPS = 10_000_000
 
@@ -80,7 +81,7 @@ def topological_sort(dg: nx.DiGraph) -> Iterator[int]:
 
 def create_action_list(
     benchmark: str, function: str
-) -> tuple[pyfiction.technology_network, dict[int, str], list[int], nx.DiGraph, list[str], list[str]]:
+) -> tuple[networks.technology_network, dict[int, str], list[int], nx.DiGraph, list[str], list[str]]:
     """Create a topological ordering of the network and a mapping of node to gate type.
 
     :param benchmark:    Benchmark set
@@ -96,48 +97,30 @@ def create_action_list(
     if not path.is_file():
         msg = f"Benchmark function {benchmark}/{function} does not exist"
         raise ValueError(msg)
-    network = pyfiction.read_technology_network(str(path))
+    network = network_io.read_network(str(path))
 
-    if any(network.is_constant(pre) for gate in network.gates() for pre in network.fanins(gate)):
+    if any(network.is_constant(driver) for driver in network.pos()) or any(
+        network.is_constant(pre) for gate in network.gates() for pre in network.fanins(gate)
+    ):
         msg = f"Benchmark {benchmark}/{function} contains constant-driven gates or outputs, which NanoPlaceR does not support"
         raise ValueError(msg)
 
     pi_names = [network.get_name(pi) for pi in network.pis()]
-    po_names = [network.get_output_name(network.po_index(po)) for po in network.pos()]
+    po_names = [network.get_output_name(i) for i in range(network.num_pos())]
 
-    params = pyfiction.fanout_substitution_params()
-    params.strategy = pyfiction.substitution_strategy.DEPTH
-    network = pyfiction.fanout_substitution(network, params)
-    po_nodes = set(network.pos())
-
+    network = synthesis.fanout_substitution(network, strategy=synthesis.substitution_strategy.DEPTH)
     dg = nx.DiGraph()
-
-    # add nodes
     dg.add_nodes_from(network.pis())
+    dg.add_nodes_from(network.gates())
     for gate in network.gates():
-        if gate not in po_nodes:
-            dg.add_node(gate)
-
-    # add edges
-    for x in network.gates():
-        if x not in po_nodes:
-            for pre in network.fanins(x):
-                dg.add_edge(pre, x)
+        for pre in network.fanins(gate):
+            dg.add_edge(pre, gate)
 
     actions = list(topological_sort(dg))
-
-    for po in network.pos():
-        dg.add_node(po)
-        for pre in network.fanins(po):
-            dg.add_edge(pre, po)
-        actions.append(po)
-
     node_to_action = {}
     for action in actions:
         if network.is_pi(action):
             node_to_action[action] = "INPUT"
-        elif network.is_po(action):
-            node_to_action[action] = "OUTPUT"
         elif network.is_inv(action):
             node_to_action[action] = "INV"
         elif network.is_and(action):
@@ -161,4 +144,12 @@ def create_action_list(
         else:
             msg = f"Unknown action: {action}"
             raise ValueError(msg)
+
+    # pyfiction returns the drivers of the outputs. Each output still needs its own tile,
+    # including when several outputs share a driver or are driven directly by an input.
+    for output, driver in enumerate(network.pos(), start=network.size()):
+        dg.add_edge(driver, output)
+        node_to_action[output] = "OUTPUT"
+        actions.append(output)
+
     return network, node_to_action, actions, dg, pi_names, po_names
