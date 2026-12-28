@@ -316,6 +316,7 @@
     byId("preview-empty").hidden = false;
     byId("preview-empty-description").textContent = "The best observed placement will appear here. This animation is an illustration, not a training result.";
     byId("preview-kind").hidden = true;
+    byId("layout-analysis").hidden = true;
     byId("preview-title").textContent = "A place for every gate";
     byId("preview-dimensions").textContent = "—";
     byId("canvas-detail").textContent = "Gate-level preview · read-only";
@@ -331,7 +332,10 @@
     byId("batch-summary").hidden = !batch;
     if (batch) byId("batch-summary").textContent = `Seed series · ${count(batch.completed)} / ${count(batch.total)} finished · ${count(batch.verified)} verified${batch.cancelled ? ` · ${count(batch.cancelled)} cancelled` : ""} · ${count(batch.remaining)} remaining.`;
     if (!selectedRunId || selectedRunId === activeRun?.id) renderRun(activeRun);
-    if (wasActive && !activeStates.has(activeRun?.status)) checkResume(true);
+    if (wasActive && !activeStates.has(activeRun?.status)) {
+      historyUpdated = 0; // Show the final timing in Compare experiments on this poll.
+      checkResume(true);
+    }
     updateDisabled();
   }
 
@@ -559,7 +563,20 @@
     const rows = filtered.slice(0, 10).map(item => {
       const row = document.createElement("tr");
       const metrics = item.best_metrics || {};
-      const values = [item.config.function, `${count(item.config.seed)} · ${item.config.resume ? "resumed" : "fresh"}`, `${count(item.timesteps)} / ${count(item.config.time_steps)}`, `${item.config.layout_width} × ${item.config.layout_height}${metrics.width == null ? "" : ` → ${metrics.width} × ${metrics.height}`}`, count(metrics.area), `${count(metrics.wires)} / ${count(metrics.crossings)}`, item.verified_solution || item.solution_found ? item.equivalent || "Yes" : item.complete_candidate ? "No" : "—", elapsed(item.first_solution_time), elapsed(item.elapsed)];
+      const analysis = item.verified_solution ? item.layout_analysis : null;
+      const values = [
+        item.config.function,
+        `${count(item.config.seed)} · ${item.config.resume ? "resumed" : "fresh"}`,
+        `${count(item.timesteps)} / ${count(item.config.time_steps)}`,
+        `${item.config.layout_width} × ${item.config.layout_height}${metrics.width == null ? "" : ` → ${metrics.width} × ${metrics.height}`}`,
+        count(metrics.area),
+        `${count(metrics.wires)} / ${count(metrics.crossings)}`,
+        count(analysis?.critical_path),
+        count(analysis?.cycles_per_result),
+        item.verified_solution || item.solution_found ? item.equivalent || "Yes" : item.complete_candidate ? "No" : "—",
+        elapsed(item.first_solution_time),
+        elapsed(item.elapsed),
+      ];
       values.forEach((value, index) => {
         const cell = document.createElement("td");
         if (index === 0) {
@@ -587,7 +604,7 @@
     byId("comparison-body").replaceChildren(...rows);
     if (!rows.length) {
       const row = document.createElement("tr"), cell = document.createElement("td");
-      cell.colSpan = 9;
+      cell.colSpan = 11;
       cell.textContent = "No matching experiments yet. Change the settings, select a saved run, or turn off the matching filter.";
       row.append(cell);
       byId("comparison-body").append(row);
@@ -636,6 +653,7 @@
           for (const edge of data.edges || []) if (!oldEdges.has(JSON.stringify(edge))) changedEdges.add(JSON.stringify(edge));
         }
         preview = data;
+        if (data.metadata?.verified && data.metadata.layout_analysis) renderAnalysis(data.metadata.layout_analysis);
         previewKey = key;
         selectedTile = null;
         byId("canvas-detail").textContent = "Gate-level preview · read-only";
@@ -660,6 +678,26 @@
     }
   }
 
+  // Read only from this frame. Replay can show a different verified layout than the latest best.
+  function renderAnalysis(stats) {
+    const pair = (a, b) => [count(a), count(b)].join(" / ");
+    byId("analysis-path").textContent = stats.critical_path == null ? "—" : count(stats.critical_path) + " objects";
+    byId("analysis-cycles").textContent = count(stats.cycles_per_result);
+    byId("analysis-io").textContent = pair(stats.inputs, stats.outputs);
+    byId("analysis-gates").textContent = count(stats.logic_gates);
+    byId("analysis-wires").textContent = pair(stats.wires, stats.fanouts);
+    byId("analysis-crossings").textContent = count(stats.crossings);
+    byId("analysis-rules").textContent = pair(stats.rule_errors, stats.rule_warnings);
+    byId("analysis-mix").textContent = Object.entries(stats.gate_counts)
+      .sort((a, b) => b[1] - a[1]).map(([gate, n]) => gate + "\u00a0×\u00a0" + count(n)).join(" · ") || "—";
+    const sidbs = byId("analysis-sidbs");
+    sidbs.hidden = run.config.technology !== "SiDB";
+    sidbs.textContent = stats.sidbs == null ? "Bestagon mapping unavailable" : "Bestagon · " + count(stats.sidbs) + " SiDBs";
+    byId("analysis-note").textContent = stats.critical_path == null
+      ? "Timing requires complete output paths and a layout free of design rule errors."
+      : "The critical path counts gates, wires and terminals along the longest output path.";
+  }
+
   function updatePreviewLabel() {
     const current = previewKey === previewId();
     byId("export-png").disabled = !preview || !current;
@@ -667,6 +705,7 @@
     byId("preview-kind").textContent = complete ? "Verified layout" : "Placement · not verified";
     byId("preview-kind").dataset.complete = String(complete);
     const metadata = current ? preview?.metadata : null;
+    byId("layout-analysis").hidden = !complete || !metadata?.layout_analysis;
     byId("replay-summary").textContent = replayFrame === null
       ? `Latest best placement · ${count(run?.replay_count || 0)} saved improvements${run?.replay_truncated ? " (recording limit reached; latest result still updates)" : ""}.`
       : `Improvement ${replayFrame + 1} / ${count(run?.replay_count)}${metadata ? ` · step ${count(metadata.timestep)} · ${elapsed(metadata.elapsed)} · ${count(metadata.placed)} gates` : " · loading…"}. Orange marks changes from the previous saved improvement.`;

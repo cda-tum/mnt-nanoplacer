@@ -133,6 +133,13 @@ progress::-moz-progress-bar{background:linear-gradient(90deg,#4284f4,#9c81e5);bo
 .legend-line{display:inline-block;width:12px;height:0;border-top:2px solid #5484d3}
 .legend-line.upper{border-color:#9475cc;border-top-style:dashed}
 .canvas-legend .canvas-instructions{display:block;flex:1 1 100%;font-size:8px;color:#a2abba}
+#layout-analysis{margin:0 22px;padding:17px 0 20px;border-top:1px solid var(--border)}
+.analysis-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.analysis-heading h3{margin:0;font-size:14px;letter-spacing:-.3px}
+#analysis-sidbs{color:var(--blue);font-size:12px;font-weight:600}
+#layout-analysis .quality-metrics{border:0;margin:13px 0 10px;padding:0;gap:14px}
+#analysis-path,#analysis-cycles{color:#315fc6}
+#analysis-mix{font-size:11px;line-height:1.75;color:#495c7b}
 .artifacts-card{padding:23px 28px}
 .artifact-heading{margin-bottom:15px}
 .files-list{margin:0;padding:0;list-style:none}

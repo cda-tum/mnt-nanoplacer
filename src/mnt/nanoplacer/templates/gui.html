@@ -39,7 +39,7 @@
         <div class="history-heading"><div><p class="eyebrow">EXPERIMENT NOTEBOOK</p><h2 id="history-title">Pick up where you left off</h2></div><div class="history-actions"><label class="sr-only" for="run-history">View an experiment</label><select id="run-history"><option value="">Latest experiment</option></select><button id="repeat-settings" class="button subtle" type="button" disabled>Repeat settings</button><button id="continue-run" class="button subtle" type="button" disabled>Continue this run</button></div></div>
         <p id="active-run-note" class="field-hint" role="status" hidden></p>
         <p id="batch-summary" class="field-hint" role="status" hidden></p>
-        <details id="comparison-details"><summary>Compare experiments</summary><label class="check-row comparison-filter"><input id="matching-runs" type="checkbox" checked><span>Only matching experiments <small id="comparison-filter-hint">Match the selected run, or the settings in the form.</small></span></label><div id="comparison-summary" class="comparison-summary"></div><div class="comparison-scroll" tabindex="0" role="region" aria-label="Experiment comparison"><table class="comparison-table"><caption id="comparison-caption">Latest 10 matching runs.</caption><thead><tr><th scope="col">Run / circuit</th><th scope="col">Seed / training</th><th scope="col">Steps · actual / budget</th><th scope="col">Grid → result</th><th scope="col">Area</th><th scope="col">Wires / crossings</th><th scope="col">Verified</th><th scope="col">First solution</th><th scope="col">Elapsed</th></tr></thead><tbody id="comparison-body"></tbody></table></div></details>
+        <details id="comparison-details"><summary>Compare experiments</summary><label class="check-row comparison-filter"><input id="matching-runs" type="checkbox" checked><span>Only matching experiments <small id="comparison-filter-hint">Match the selected run, or the settings in the form.</small></span></label><div id="comparison-summary" class="comparison-summary"></div><div class="comparison-scroll" tabindex="0" role="region" aria-label="Experiment comparison"><table class="comparison-table"><caption id="comparison-caption">Latest 10 matching runs.</caption><thead><tr><th scope="col">Run / circuit</th><th scope="col">Seed / training</th><th scope="col">Steps · actual / budget</th><th scope="col">Grid → result</th><th scope="col">Area</th><th scope="col">Wires / crossings</th><th scope="col">Critical path</th><th scope="col">Cycles / result</th><th scope="col">Verified</th><th scope="col">First solution</th><th scope="col">Elapsed</th></tr></thead><tbody id="comparison-body"></tbody></table></div></details>
       </section>
 
       <div class="workspace-grid">
@@ -54,7 +54,7 @@
                 <div class="field"><label for="technology">Technology</label><select id="technology" name="technology" required></select></div>
                 <div class="field"><label for="clocking-scheme">Clocking</label><select id="clocking-scheme" name="clocking_scheme" required></select></div>
               </div>
-              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training, then maps the result to a hexagonal SiDB layout.</p>
+              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training. Download the hexagonal gate layout (DOT) and its Bestagon cell mapping (SVG and SiQAD).</p>
 
               <div class="form-section">
                 <div class="section-label"><span>Layout dimensions</span><span id="tile-count" class="mini-badge">— tiles</span></div>
@@ -139,6 +139,20 @@
             <div id="replay-controls" class="replay-controls" hidden><button id="replay-play" class="button subtle" type="button" aria-label="Play saved improvements">Play</button><label class="sr-only" for="replay-frame">Saved layout improvement</label><input id="replay-frame" type="range" min="0" max="0" value="0" step="1"><button id="replay-live" class="button subtle" type="button">Latest</button><p id="replay-summary">Saved improvements, not individual agent actions.</p></div>
             <div class="preview-footer"><p id="canvas-detail" role="status" aria-live="polite">Gate-level preview · read-only</p><span id="preview-dimensions">—</span></div>
             <div class="canvas-legend" id="canvas-help"><span><i class="legend-line"></i> Ground layer</span><span><i class="legend-line upper"></i> Upper layer</span><span class="canvas-instructions">Drag to pan · scroll to zoom · arrow keys to pan · 0 to fit · click a tile for details</span></div>
+            <section id="layout-analysis" aria-labelledby="analysis-heading" hidden>
+              <div class="analysis-heading"><h3 id="analysis-heading">Layout statistics</h3><span id="analysis-sidbs" hidden></span></div>
+              <dl class="quality-metrics">
+                <div><dt>Critical path</dt><dd id="analysis-path"></dd></div>
+                <div><dt>Cycles per result</dt><dd id="analysis-cycles"></dd></div>
+                <div><dt>Inputs / outputs</dt><dd id="analysis-io"></dd></div>
+                <div><dt>Logic gates</dt><dd id="analysis-gates"></dd></div>
+                <div><dt>Wires / fanouts</dt><dd id="analysis-wires"></dd></div>
+                <div><dt>Crossings</dt><dd id="analysis-crossings"></dd></div>
+                <div><dt>Rule errors / warnings</dt><dd id="analysis-rules"></dd></div>
+                <div><dt>Gate mix</dt><dd id="analysis-mix"></dd></div>
+              </dl>
+              <p id="analysis-note" class="field-hint"></p>
+            </section>
           </section>
 
           <section class="artifacts-card card" aria-labelledby="artifacts-title"><div class="artifact-heading"><div><p class="eyebrow">KEEP EXPLORING</p><h2 id="artifacts-title">Results &amp; diagnostics</h2></div><span id="file-count" class="mini-badge">0 files</span></div><div id="experiment-exports" class="export-links" hidden><a id="export-experiment" class="button subtle" download>Experiment ZIP ↓</a><a id="export-rewards" class="button subtle" download>Rewards CSV ↓</a><a id="export-metadata" class="button subtle" download>Metadata JSON ↓</a></div><p id="files-empty" class="field-hint">Available layouts, saved models and other outputs will appear here.</p><ul id="files-list" class="files-list"></ul><details class="log-details"><summary>Training log <span aria-hidden="true">⌄</span></summary><pre id="run-log" tabindex="0" aria-label="Training log">Logs will appear after a run starts.</pre></details></section>

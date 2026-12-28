@@ -118,6 +118,8 @@ mnt.nanoplacer --benchmark trindade16 --function mux21 \
 
 Runs store generated layouts in `layouts/` and trained agents in `models/`. By default, the CLI resumes a matching saved model when one exists. Pass `--reset-model` to train from scratch.
 
+Use `--technology SiDB` to save a verified result as a hexagonal gate layout (`.dot`), a Bestagon cell drawing (`.svg`) and a SiQAD design (`.sqd`). The drawing omits empty lattice sites. If the cell library cannot map a placement, the gate layout remains available and the log explains why.
+
 The GUI shows training statistics directly. NanoPlaceR also writes scalar metrics to `tensorboard/`. To view them in the TensorBoard dashboard, run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
 
 An explicit timestep budget must be a positive integer. Invalid budgets and seeds are rejected before creating output folders or changing a checkpoint; `time_steps=None` keeps the automatic budget.
@@ -151,6 +153,8 @@ Comparison can be restricted to matching circuit, clocking, technology, grid, bu
 For new runs, **Reported target reproduced** requires a verified layout on the exact reported width and height **before** post-layout optimization. The unoptimized proof is saved as `*_reported_target.fgl`; a smaller optimized layout obtained from a different starting grid does not establish this result. Older runs without this evidence are marked unknown. Learning statistics also show best placement progress and PPO training epochs, both for this run and over the checkpoint's lifetime. These epochs are not individual optimizer steps. A fresh agent can find a solution before any PPO training has occurred; the first-solution timestep and epoch count make that distinction visible. Episode success is measured during training, not on an independent evaluation set.
 
 Replay shows up to 128 sampled best-placement improvements, not every action or episode. Its immutable milestones can be inspected with a slider or played back; Live always returns to the latest best layout, even after recording reaches its limit. Expand the canvas for inspection or export a lossless PNG of the full layout, independent of the current pan and zoom.
+
+**Layout statistics** follows the verified layout on screen, including during replay. It reports gate counts, ports, wires, fanouts, crossings and design-rule checks. The critical path counts gates, wires and terminals along the longest output path. Cycles per result measures throughput. Compare these timing values across seeds in **Compare experiments** or read `status.layout_analysis` in the metadata JSON.
 
 Each run has its own folder under `nanoplacer-runs/`, with configuration, a reproducibility manifest, log, previews, generated layouts and a saved agent. The manifest records the Python/package versions, circuit hash, and source checkpoint identity and hash when resuming. Downloads become available when the worker stops writing its outputs: individual layouts/models, sampled reward CSV, metadata, or an experiment ZIP. A seed and manifest help reproduce experiments, but do not guarantee identical results across different software versions or hardware.
 

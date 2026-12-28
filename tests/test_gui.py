@@ -459,6 +459,7 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3}))
     (directory / "layouts").mkdir()
     (directory / "layouts" / "layout.fgl").write_text("<fgl/>")
+    (directory / "layouts" / "layout.sqd").write_text("<siqad/>")
     (directory / "layouts" / "outside.fgl").symlink_to(directory / "worker.log")
     (directory / "layouts" / "unfinished.tmp.fgl").write_text("partial")
     process.poll.return_value = 0
@@ -485,6 +486,7 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
             "preview.json",
             "rewards.csv",
             "layouts/layout.fgl",
+            "layouts/layout.sqd",
         }
         assert archive.read("layouts/layout.fgl") == b"<fgl/>"
     bundle.close()

@@ -111,6 +111,15 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
         assert status["best_metrics"]["area"] > 0
     preview = json.loads((tmp_path / "preview.json").read_text())
     assert len(preview["cells"]) >= status["best_placed"]
+    analysis = status["layout_analysis"]
+    assert preview["metadata"].get("layout_analysis") == analysis
+    if complete:
+        assert analysis["gate_counts"] == {"AND": 2, "OR": 1, "NOT": 1}
+        assert (analysis["critical_path"], analysis["cycles_per_result"]) == (6, 1)
+        assert analysis["rule_errors"] == 0
+        assert json.loads((tmp_path / "replay/8.json").read_text())["metadata"]["layout_analysis"] == analysis
+    else:
+        assert analysis is None
     assert (tmp_path / "layouts/layout.fgl").exists() is complete
     assert (tmp_path / "layouts/mux21_2DDWave_qca.svg").exists() is complete
     assert not list(tmp_path.glob("*.tmp"))

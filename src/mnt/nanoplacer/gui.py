@@ -164,7 +164,7 @@ def _files(run_dir: Path) -> list[Path]:
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
-        and path.suffix in {".fgl", ".svg", ".dot", ".zip"}
+        and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
     )
 
 

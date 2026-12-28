@@ -5,6 +5,7 @@ import json
 import os
 import traceback
 from collections import deque
+from contextlib import suppress
 from math import isfinite
 from pathlib import Path
 from time import monotonic
@@ -15,6 +16,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from mnt.nanoplacer.main import _save_checkpoint, create_layout
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
+from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 
 MAX_REPLAY_FRAMES = 128
@@ -77,6 +79,41 @@ def layout_preview(env: NanoPlacementEnv) -> dict:
         "cells": cells,
         "edges": edges,
         "phases": [[int(layout.get_clock_number((x, y, 0))) + 1 for x in range(width)] for y in range(height)],
+    }
+
+
+def layout_analysis(layout: layouts.cartesian_gate_layout) -> dict:
+    """Measure a verified gate layout before the next episode clears it."""
+    kinds = verification.count_gate_types(layout)
+    gates = {
+        "AND": kinds.num_and2,
+        "OR": kinds.num_or2,
+        "NOT": kinds.num_inv,
+        "NAND": kinds.num_nand2,
+        "NOR": kinds.num_nor2,
+        "XOR": kinds.num_xor2,
+        "XNOR": kinds.num_xnor2,
+        "MAJ": kinds.num_maj3,
+    }
+    gates["Other"] = layout.num_gates() - sum(gates.values())
+    warnings, errors = verification.gate_level_drvs(layout)
+    path = cycles = None
+    if not errors:
+        # Timing requires complete, acyclic paths even for logically equivalent layouts.
+        with suppress(ValueError):
+            path, cycles = verification.critical_path_length_and_throughput(layout)
+    return {
+        "inputs": layout.num_pis(),
+        "outputs": layout.num_pos(),
+        "logic_gates": layout.num_gates(),
+        "gate_counts": {name: count for name, count in gates.items() if count},
+        "fanouts": kinds.num_fanout,
+        "wires": layout.num_wires(),
+        "crossings": layout.num_crossings(),
+        "critical_path": path,
+        "cycles_per_result": cycles,
+        "rule_warnings": warnings,
+        "rule_errors": errors,
     }
 
 
@@ -194,6 +231,11 @@ class _Progress(BaseCallback):
             "placed": env.max_placed_nodes,
             "verified": verified,
         }
+        analysis = layout_analysis(env.layout) if verified else None
+        if analysis is not None:
+            if "sidbs" in env.best_metrics:
+                analysis["sidbs"] = env.best_metrics["sidbs"]
+            preview["metadata"]["layout_analysis"] = analysis
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -223,6 +265,7 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
             reported_dimensions=env.reported_dimensions,
             target_reproduced=env.target_reproduced,

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import time
 from typing import TYPE_CHECKING
 
@@ -12,6 +14,7 @@ from mnt.pyfiction import layouts, physical_design, verification
 from mnt.pyfiction.layouts import io as layout_io
 from mnt.pyfiction.physical_design import path_finding
 from mnt.pyfiction.qca import io as qca_io
+from mnt.pyfiction.sidb import io as sidb_io
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -257,8 +260,7 @@ class NanoPlacementEnv(gym.Env):
         return path_1, path_2
 
     def save_layout(self) -> None:
-        """Creates cell layout and saves it as .svg for QCA and .dot for SiDB.
-        If technology is set to gate-level, it will be saved as an .fgl file."""
+        """Save the retained placement in its requested technology."""
         output_dir = Path("layouts")
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -270,6 +272,7 @@ class NanoPlacementEnv(gym.Env):
             hex_layout = physical_design.hexagonalization(self.layout)
             path = output_dir / f"{self.function}_ROW_sidb.dot"
             layout_io.write_dot_layout(hex_layout, str(path))
+            self._save_sidb_cells(hex_layout, path)
         elif self.technology.lower() == "gate-level":
             path = output_dir / (
                 f"{self.function}_ONE_{self.clocking_scheme}_NanoPlaceR_"
@@ -282,6 +285,26 @@ class NanoPlacementEnv(gym.Env):
         else:
             msg = f"Not a supported technology: {self.technology}"
             raise ValueError(msg)
+
+    def _save_sidb_cells(self, hex_layout: layouts.hexagonal_gate_layout, dot: Path) -> None:
+        """Map the same hexagonal gate layout to Bestagon once per new verified best."""
+        svg, sqd = dot.with_suffix(".svg"), dot.with_suffix(".sqd")
+        try:
+            cells = physical_design.apply_bestagon_library(hex_layout)
+            # Stage both drawings together. Empty lattice sites can dwarf the actual circuit.
+            with TemporaryDirectory(dir=dot.parent) as temp:
+                drawing, design = Path(temp) / svg.name, Path(temp) / sqd.name
+                sidb_io.write_sidb_layout_svg(cells, str(drawing), lattice_mode=sidb_io.sidb_lattice_mode.HIDE_LATTICE)
+                sidb_io.write_sqd_layout(cells, str(design))
+                drawing.replace(svg)
+                design.replace(sqd)
+            self.best_metrics["sidbs"] = cells.num_dots()
+        except (ValueError, OverflowError, RuntimeError, OSError) as exc:
+            # Never offer old physical files beside a newer gate layout that could not be mapped.
+            self.best_metrics.pop("sidbs", None)
+            svg.unlink(missing_ok=True)
+            sqd.unlink(missing_ok=True)
+            logging.getLogger(__name__).warning("SiDB export unavailable. Kept the gate layout in %s. %s", dot, exc)
 
     def place_node_with_1_input(self, x: int, y: int, signal: layouts.layout_object_id) -> layouts.layout_object_id:
         """Place gate with a single input on a Cartesian grid."""

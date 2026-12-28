@@ -129,10 +129,15 @@ console.log("PASS reward chart: waiting state, zero, negative, flat and single-p
 
   state.loadPreview();
   byId("canvas-detail").textContent = '(0, 0) · phase 1 · pi “a” · layer 0';
-  resolvePreview(nextPreview);
+  resolvePreview({...nextPreview, metadata: {verified: true, layout_analysis: {
+    critical_path: 6, cycles_per_result: 1, logic_gates: 2, gate_counts: {AND: 2}
+  }}});
   await new Promise(setImmediate);
   assert.equal(state.previewKey, "run-a:2");
   assert.equal(byId("preview-kind").textContent, "Verified layout");
+  assert.equal(byId("layout-analysis").hidden, false);
+  assert.equal(byId("analysis-path").textContent, "6 objects");
+  assert.equal(byId("analysis-mix").textContent.replaceAll("\u00a0", " "), "AND × 2");
   assert.equal(state.selectedTile, null);
   assert.equal(byId("canvas-detail").textContent, "Gate-level preview · read-only");
   assert.equal(byId("export-png").disabled, false);
@@ -146,6 +151,7 @@ console.log("PASS reward chart: waiting state, zero, negative, flat and single-p
   resolvePreview(nextPreview);
   await new Promise(setImmediate);
   assert.equal(state.previewKey, "run-a:frame-1");
+  assert.equal(byId("layout-analysis").hidden, true);
   assert.equal(byId("export-png").disabled, false);
   // Switching runs while a request is pending must not display the old run's frame.
   state.replayFrame = null;

@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree as ET
 
 import pytest
 from gymnasium.utils.env_checker import check_env
@@ -8,6 +9,7 @@ from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 from mnt.pyfiction.networks import io as network_io
 from mnt.pyfiction.physical_design import path_finding
+from mnt.pyfiction.sidb import io as sidb_io
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
@@ -92,9 +94,11 @@ def test_save_layout_dispatches_by_technology(
     with (
         patch("mnt.pyfiction.physical_design.hexagonalization") as hexagonalization,
         patch("mnt.pyfiction.layouts.io.write_dot_layout") as write_dot,
+        patch.object(env, "_save_sidb_cells") as write_cells,
     ):
         env.save_layout()
     hexagonalization.assert_called_once_with(env.layout)
+    write_cells.assert_called_once_with(hexagonalization.return_value, Path("layouts/mux21_ROW_sidb.dot"))
     assert write_dot.call_args.args[1] == str(Path("layouts/mux21_ROW_sidb.dot"))
 
     env.technology = "Gate-level"
@@ -134,7 +138,17 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path, monkeypa
 
     env.technology = "SiDB"
     env.save_layout()
-    assert (tmp_path / "layouts/mux21_ROW_sidb.dot").is_file()
+    dot = tmp_path / "layouts/mux21_ROW_sidb.dot"
+    assert dot.is_file()
+    assert ET.parse(dot.with_suffix(".svg")).getroot().tag.endswith("svg")
+    assert sidb_io.read_sqd_layout(str(dot.with_suffix(".sqd"))).num_dots() == env.best_metrics["sidbs"] > 0
+
+    with patch("mnt.pyfiction.physical_design.apply_bestagon_library", side_effect=ValueError("unsupported gate")):
+        env.save_layout()
+    assert dot.is_file()
+    assert "sidbs" not in env.best_metrics
+    assert not dot.with_suffix(".sqd").exists()
+    assert not dot.with_suffix(".svg").exists()
 
 
 def test_action_masks_are_plain_booleans(env: NanoPlacementEnv) -> None:
