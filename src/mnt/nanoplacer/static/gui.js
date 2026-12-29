@@ -146,8 +146,13 @@
     optimize.disabled = clocking.value !== "2DDWave";
     if (optimize.disabled) optimize.checked = false;
     const plane = byId("plane-baseline");
-    plane.disabled = clocking.value !== "2DDWave";
-    if (plane.disabled) plane.checked = false;
+    const planeError = clocking.value !== "2DDWave" ? "PLANE requires 2DDWave clocking."
+      : circuitError ? "PLANE requires a supported input network." : circuitInfo?.plane_error;
+    plane.disabled = !circuitInfo || Boolean(planeError);
+    if (planeError) plane.checked = false;
+    byId("plane-hint").textContent = planeError || (circuitInfo
+      ? "Build a crossing-free reference on its own 2DDWave grid after training."
+      : "Checking the input network for PLANE…");
 
     const dimensions = preset();
     minimum.disabled = !dimensions;

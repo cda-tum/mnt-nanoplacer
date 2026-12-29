@@ -39,6 +39,7 @@ from mnt.nanoplacer.placement_envs.utils.placement_utils import (
     MAX_TIMESTEPS,
     recommended_timesteps,
 )
+from mnt.nanoplacer.plane import plane_limit_error
 
 CLOCKS = ("2DDWave", "USE", "RES", "ESR")
 TECHNOLOGIES = ("Gate-level", "QCA", "SiDB")
@@ -50,7 +51,7 @@ _CIRCUIT_TIMEOUT = 10
 
 
 @lru_cache(maxsize=128)
-def placement_node_count(benchmark: str, function: str) -> int:
+def circuit_info(benchmark: str, function: str) -> dict[str, int]:
     """Keep native parsing outside the server process, where it can hold the GIL."""
     # ponytail: one sizing process; precompute the catalog if cold lookup latency becomes a bottleneck.
     deadline = monotonic() + _CIRCUIT_TIMEOUT
@@ -86,13 +87,13 @@ def placement_node_count(benchmark: str, function: str) -> int:
         data = json.loads(payload)
         if isinstance(data, dict) and isinstance(data.get("error"), str):
             raise BadRequest(data["error"])
-        nodes = data["placement_nodes"]
-        if type(nodes) is not int or nodes < 1:
-            raise ValueError
+        for key in ("placement_nodes", "network_nodes", "outputs"):
+            if type(data[key]) is not int or data[key] < 1:
+                raise ValueError
     except (ValueError, KeyError, TypeError) as exc:
         msg = "Could not read the circuit size returned by the worker."
         raise BadRequest(msg) from exc
-    return nodes
+    return data
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -153,9 +154,12 @@ def _checkpoint_warnings(model: Path, config: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def _files(run_dir: Path) -> list[Path]:
+def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
     if run_dir.is_symlink():
         return []
+    # A locked drawing can survive a failed Bestagon export. Only serve the latest verified pair.
+    metrics = state.get("best_metrics")
+    mapped = isinstance(metrics, dict) and "sidbs" in metrics
     return sorted(
         path
         for folder in ("layouts", "models")
@@ -164,6 +168,7 @@ def _files(run_dir: Path) -> list[Path]:
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
+        and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))
         and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
     )
 
@@ -277,7 +282,7 @@ class Runs:
             checkpoint_available=not alive and self.saved_model({**config, "resume_run_id": run_dir.name}) is not None,
             files=[
                 {"name": path.name, "size": path.stat().st_size, "url": f"/api/files/{run_dir.name}/{path.name}"}
-                for path in _files(run_dir)
+                for path in _files(run_dir, state)
                 if path.stat().st_size > 0 and not alive
             ],
         )
@@ -528,7 +533,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         config["layout_width"], config["layout_height"] = dimensions
     # Keep explicit/resolved budgets unchanged, including those restored from old runs.
     if config["automatic_time_steps"] and config["time_steps"] is None:
-        config["time_steps"] = recommended_timesteps(placement_node_count(benchmark, function))
+        config["time_steps"] = recommended_timesteps(circuit_info(benchmark, function)["placement_nodes"])
     for key, lower, upper in (
         ("layout_width", 1, MAX_DIMENSION),
         ("layout_height", 1, MAX_DIMENSION),
@@ -620,8 +625,12 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
         if function not in benchmarks.get(benchmark, []):
             msg = "Select a bundled benchmark and circuit."
             raise BadRequest(msg)
-        nodes = placement_node_count(benchmark, function)
-        return jsonify(placement_nodes=nodes, recommended_timesteps=recommended_timesteps(nodes))
+        info = circuit_info(benchmark, function)
+        return jsonify(
+            **info,
+            recommended_timesteps=recommended_timesteps(info["placement_nodes"]),
+            plane_error=plane_limit_error(info["network_nodes"], info["outputs"]),
+        )
 
     @app.get("/api/status")
     def status():
@@ -664,7 +673,10 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
     def start_run():
         try:
             config = _configuration(request.get_json(silent=True), benchmarks)
-            nodes = placement_node_count(config["benchmark"], config["function"])
+            info = circuit_info(config["benchmark"], config["function"])
+            if config["plane_baseline"] and (error := plane_limit_error(info["network_nodes"], info["outputs"])):
+                raise BadRequest(error)
+            nodes = info["placement_nodes"]
             if config["layout_width"] * config["layout_height"] < nodes:
                 msg = (
                     f"The grid needs at least {nodes} tiles for this circuit's placement nodes, plus room for routing."
@@ -738,7 +750,7 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
                 preview_data = _read_json(run_dir / "preview.json")
                 if preview_data:
                     archive.writestr("preview.json", json.dumps(preview_data))
-                for path in _files(run_dir):
+                for path in _files(run_dir, state):
                     archive.write(path, path.relative_to(run_dir))
             archive_stream.seek(0)
             response = send_file(
@@ -756,10 +768,9 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
     @app.get("/api/files/<run_id>/<filename>")
     def download(run_id: str, filename: str):
         with runs.lock:
-            run_dir = runs.directory / run_id
-            active = run_dir == runs.current and runs.process is not None and runs.process.poll() is None
-            if _valid_id(run_id) and not active:
-                for path in _files(run_dir):
+            run_dir = runs.run_directory(run_id)
+            if not runs.active(run_dir):
+                for path in _files(run_dir, _read_json(run_dir / "status.json")):
                     if path.name == filename:
                         return send_file(path, as_attachment=True, download_name=path.name)
         return jsonify(error="Run artifact not found."), 404

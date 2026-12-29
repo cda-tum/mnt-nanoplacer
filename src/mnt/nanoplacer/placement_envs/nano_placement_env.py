@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -99,6 +100,7 @@ class NanoPlacementEnv(gym.Env):
         self.equivalent: str | None = None
         self.verified_solution = False
         self.best_metrics: dict[str, int] = {}
+        self._sidb_exports: set[Path] = set()
         self.first_solution_time: float | None = None
         self._candidate_verified = False
         dimensions = layout_dimensions.get(self.clocking_scheme, {}).get(benchmark, {}).get(function)
@@ -296,14 +298,17 @@ class NanoPlacementEnv(gym.Env):
                 drawing, design = Path(temp) / svg.name, Path(temp) / sqd.name
                 sidb_io.write_sidb_layout_svg(cells, str(drawing), lattice_mode=sidb_io.sidb_lattice_mode.HIDE_LATTICE)
                 sidb_io.write_sqd_layout(cells, str(design))
-                drawing.replace(svg)
-                design.replace(sqd)
+                for staged, destination in ((drawing, svg), (design, sqd)):
+                    staged.replace(destination)
+                    self._sidb_exports.add(destination.absolute())
             self.best_metrics["sidbs"] = cells.num_dots()
         except (ValueError, OverflowError, RuntimeError, OSError) as exc:
-            # Never offer old physical files beside a newer gate layout that could not be mapped.
             self.best_metrics.pop("sidbs", None)
-            svg.unlink(missing_ok=True)
-            sqd.unlink(missing_ok=True)
+            # Clean up only this run's files. A locked drawing must not interrupt the best-layout callback.
+            for path in self._sidb_exports:
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+            self._sidb_exports.clear()
             logging.getLogger(__name__).warning("SiDB export unavailable. Kept the gate layout in %s. %s", dot, exc)
 
     def place_node_with_1_input(self, x: int, y: int, signal: layouts.layout_object_id) -> layouts.layout_object_id:

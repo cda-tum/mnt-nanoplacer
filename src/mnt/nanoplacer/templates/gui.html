@@ -79,7 +79,7 @@
                 <p id="budget-hint" class="field-hint">Timesteps per seed. Multiple seeds run sequentially on the same grid.</p>
                 <label class="check-row"><input id="stop-on-solution" type="checkbox"><span>Stop after a verified solution <small>Otherwise continue looking for a smaller, cleaner layout.</small></span></label>
                 <label class="check-row"><input id="optimize" type="checkbox" checked><span>Post-layout optimization <small id="optimize-hint">Available with 2DDWave.</small></span></label>
-                <label class="check-row"><input id="plane-baseline" type="checkbox"><span>Compare with PLANE <small>Build a crossing-free reference on its own 2DDWave grid after training.</small></span></label>
+                <label class="check-row"><input id="plane-baseline" type="checkbox" disabled><span>Compare with PLANE <small id="plane-hint"></small></span></label>
                 <label class="check-row"><input id="resume" type="checkbox" disabled><span>Resume saved model <small id="resume-hint">Available after a model has been saved. Settings must match.</small></span></label>
                 <button id="clear-resume-source" class="text-button" type="button" hidden>Use latest matching checkpoint instead</button>
               </div>

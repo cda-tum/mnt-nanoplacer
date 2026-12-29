@@ -15,13 +15,13 @@ import pytest
 pytest.importorskip("flask")
 
 from mnt.nanoplacer import gui
-from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
+from mnt.nanoplacer.gui_worker import circuit_counts
 
 
 @pytest.fixture
 def local_gui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Lifecycle checks mock the training process; sizing isolation is exercised separately below.
-    monkeypatch.setattr(gui, "placement_node_count", placement_node_count)
+    monkeypatch.setattr(gui, "circuit_info", circuit_counts)
     app = gui.create_app(tmp_path / "runs")
     app.config["TESTING"] = True
     process = Mock()
@@ -104,7 +104,10 @@ def test_gui_circuit_budget_matches_training_nodes(local_gui, benchmark, functio
     app, client, _, _ = local_gui
     response = client.get("/api/circuit", query_string={"benchmark": benchmark, "function": function})
     assert response.status_code == 200
-    assert response.get_json() == {"placement_nodes": nodes, "recommended_timesteps": steps}
+    info = response.get_json()
+    assert info["placement_nodes"] == nodes
+    assert info["recommended_timesteps"] == steps
+    assert info["plane_error"] is None
     run = client.post("/api/start", json={"benchmark": benchmark, "function": function}).get_json()["run"]
     assert run["config"]["time_steps"] == steps
     assert run["config"]["automatic_time_steps"] is True
@@ -112,27 +115,48 @@ def test_gui_circuit_budget_matches_training_nodes(local_gui, benchmark, functio
     assert saved["time_steps"] == steps
 
 
+def test_plane_checks_network_size_before_launch(local_gui) -> None:
+    _, client, _, launch = local_gui
+    query = {"benchmark": "fontes18", "function": "parity"}
+    info = client.get("/api/circuit", query_string=query).get_json()
+    assert info["placement_nodes"] == 150
+    assert info["network_nodes"] == 151
+    assert "151 network nodes" in info["plane_error"]
+    config = {**query, "minimal_layout_dimension": False, "layout_width": 20, "layout_height": 20, "time_steps": 1}
+    response = client.post("/api/start", json={**config, "plane_baseline": True})
+    assert response.status_code == 400
+    assert response.get_json()["error"] == info["plane_error"]
+    launch.assert_not_called()
+    assert client.post("/api/start", json=config).status_code == 200
+
+
 @pytest.mark.parametrize("query", [{}, {"benchmark": "../secret", "function": "mux21"}])
 def test_gui_circuit_details_reject_unbundled_paths(local_gui, monkeypatch, query) -> None:
     _, client, _, _ = local_gui
     count = Mock()
-    monkeypatch.setattr(gui, "placement_node_count", count)
+    monkeypatch.setattr(gui, "circuit_info", count)
     assert client.get("/api/circuit", query_string=query).status_code == 400
     count.assert_not_called()
 
 
 def test_gui_sizing_uses_a_real_worker_and_caches_the_result(tmp_path, monkeypatch) -> None:
-    gui.placement_node_count.cache_clear()
+    gui.circuit_info.cache_clear()
     app = gui.create_app(tmp_path / "runs")
     with app.test_client() as client:
         response = client.get("/api/circuit?benchmark=trindade16&function=mux21")
         assert response.status_code == 200
-        assert response.get_json() == {"placement_nodes": 9, "recommended_timesteps": 10000}
+        assert response.get_json() == {
+            "placement_nodes": 9,
+            "network_nodes": 10,
+            "outputs": 1,
+            "recommended_timesteps": 10000,
+            "plane_error": None,
+        }
         launch = Mock(side_effect=AssertionError("A cached circuit must not launch another worker"))
         monkeypatch.setattr(gui, "get_context", launch)
         assert client.get("/api/circuit?benchmark=trindade16&function=mux21").get_json() == response.get_json()
         launch.assert_not_called()
-    gui.placement_node_count.cache_clear()
+    gui.circuit_info.cache_clear()
 
 
 def test_gui_reports_unsupported_constants_before_launching_training(tmp_path, monkeypatch) -> None:
@@ -158,7 +182,7 @@ def test_gui_reports_unsupported_constants_before_launching_training(tmp_path, m
 
 
 def test_slow_circuit_sizing_does_not_block_status_or_cancel(tmp_path, monkeypatch) -> None:
-    gui.placement_node_count.cache_clear()
+    gui.circuit_info.cache_clear()
     app = gui.create_app(tmp_path / "runs")
     started = threading.Event()
     responses = []
@@ -217,7 +241,7 @@ def test_gui_preserves_explicit_and_recorded_budgets(local_gui, monkeypatch, fla
     recorded.pop("automatic_time_steps")
     (directory / "config.json").write_text(json.dumps(recorded))
     count = Mock(side_effect=AssertionError("History must not reparse circuits or recalculate budgets"))
-    monkeypatch.setattr(gui, "placement_node_count", count)
+    monkeypatch.setattr(gui, "circuit_info", count)
     history = client.get(f"/api/runs/{run['id']}").get_json()["run"]
     assert history["config"]["time_steps"] == 1234
     assert "automatic_time_steps" not in history["config"]
@@ -460,15 +484,19 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3}))
     (directory / "layouts").mkdir()
     (directory / "layouts" / "layout.fgl").write_text("<fgl/>")
-    (directory / "layouts" / "layout.sqd").write_text("<siqad/>")
+    (directory / "layouts" / "mux21_ROW_sidb.sqd").write_text("<siqad/>")
+    (directory / "layouts" / "mux21_ROW_sidb.svg").write_text("<svg/>")
     (directory / "layouts" / "outside.fgl").symlink_to(directory / "worker.log")
     (directory / "layouts" / "unfinished.tmp.fgl").write_text("partial")
     process.poll.return_value = 0
     metadata = client.get(f"/api/export/{run['id']}/metadata.json").get_json()
+    for suffix in ("svg", "sqd"):
+        assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.{suffix}").status_code == 404
     assert metadata["config"]["stop_on_solution"] is True
     assert metadata["status"]["status"] == "completed"
     rewards = client.get(f"/api/export/{run['id']}/rewards.csv")
     assert rewards.data.decode().splitlines() == ["timesteps,mean_reward", "10,-2.5", "20,3.5"]
+    (directory / "status.json").write_text(json.dumps({"status": "completed", "best_metrics": {"sidbs": 12}}))
     archive_write = zipfile.ZipFile.write
 
     def write_without_lock(archive, *args, **kwargs):
@@ -487,10 +515,12 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
             "preview.json",
             "rewards.csv",
             "layouts/layout.fgl",
-            "layouts/layout.sqd",
+            "layouts/mux21_ROW_sidb.svg",
+            "layouts/mux21_ROW_sidb.sqd",
         }
         assert archive.read("layouts/layout.fgl") == b"<fgl/>"
     bundle.close()
+    assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").data == b"<siqad/>"
     assert client.get(f"/api/export/{run['id']}/worker.log").status_code == 404
 
 

@@ -15,7 +15,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 
 from mnt.nanoplacer.main import _save_checkpoint, create_layout
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
-from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
+from mnt.nanoplacer.placement_envs.utils import create_action_list
 from mnt.nanoplacer.plane import plane_baseline
 from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
@@ -24,11 +24,17 @@ MAX_REPLAY_FRAMES = 128
 CHECKPOINT_INTERVAL = 60.0
 
 
+def circuit_counts(benchmark: str, function: str) -> dict[str, int]:
+    """PLANE counts the fanout-substituted network. The agent also places each output."""
+    network, _, actions, *_ = create_action_list(benchmark, function)
+    return {"placement_nodes": len(actions), "network_nodes": network.size(), "outputs": network.num_pos()}
+
+
 def circuit_size(connection, benchmark: str, function: str) -> None:
     """Return circuit metadata without running native parsing in the GUI's interpreter."""
     try:
         try:
-            data = {"placement_nodes": placement_node_count(benchmark, function)}
+            data = circuit_counts(benchmark, function)
         except ValueError as exc:
             data = {"error": str(exc)}
         connection.send_bytes(json.dumps(data).encode())

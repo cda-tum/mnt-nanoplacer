@@ -56,6 +56,29 @@ def test_preview_preserves_native_layers_edges_and_clocks(clocking_scheme: str) 
         assert cell["phase"] == layout.get_clock_number((cell["x"], cell["y"], cell["z"])) + 1
 
 
+def test_locked_sidb_exports_preserve_the_verified_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    progress = gui_worker._Progress(tmp_path)
+    env = NanoPlacementEnv(technology="SiDB", verbose=0, on_best=progress.best)
+    # Block the second replacement and simulate a locked first drawing during cleanup.
+    outputs = tmp_path / "layouts"
+    (outputs / "mux21_ROW_sidb.sqd").mkdir(parents=True)
+    unlink = Path.unlink
+
+    def locked_svg(path, **kwargs):
+        if path == outputs / "mux21_ROW_sidb.svg":
+            raise PermissionError
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_svg)
+    for action in (3, 6, 0, 1, 7, 2, 5, 8, 11):
+        env.step(action)
+    assert progress.status["verified_solution"]
+    assert "sidbs" not in progress.status["best_metrics"]
+    assert (outputs / "layout.fgl").is_file()
+    assert (outputs / "mux21_ROW_sidb.dot").is_file()
+
+
 def test_plane_reference_preserves_duplicated_input_mapping(tmp_path: Path) -> None:
     network = NanoPlacementEnv(function="xor2").network
     reference = gui_worker.plane_baseline(network, tmp_path)

@@ -339,7 +339,7 @@ console.log("PASS empty current run: historical quality metrics and download lin
     steps: {value: 10000}, automaticSteps: {checked: true, addEventListener(type, callback) { handlers[type] = callback; }},
     circuitKey: null, circuitInfo: null, circuitError: null, circuitEpoch: 0,
     savedBudgetKey: null, automaticBudgetResolved: false,
-    technology: {}, clocking: {}, minimum: {}, width: {value: 20}, height: {value: 20, setCustomValidity() {}},
+    technology: {}, clocking: {value: "2DDWave"}, minimum: {}, width: {value: 20}, height: {value: 20, setCustomValidity() {}},
     seed: {value: 42, setCustomValidity() {}}, seedCount: {value: 1}, stopOnSolution: {}, optimize: {}, resume: {checked: false},
     activeStates: new Set(["running"]), activeRun: null, run: null, batch: null, selectedRunId: null,
     fields: {}, catalog: {limits: {max_tiles: 16384}}, statusReady: true, pending: false, cancelling: false, resumeChecking: false, resumeRunId: null,
@@ -359,17 +359,23 @@ console.log("PASS empty current run: historical quality metrics and download lin
   assert.equal(state.steps.value, 10000);
   assert.equal(byId("start-button").disabled, false);
   assert.match(byId("network-hint").textContent, /9 placement nodes/);
+  assert.equal(byId("plane-baseline").disabled, false);
+  byId("plane-baseline").checked = true;
 
   state.circuit.value = "larger";
   state.updateSettings();
   state.circuit.value = "largest";
   state.updateSettings();
-  requests[2].resolve({placement_nodes: 200, recommended_timesteps: 200000});
+  assert.equal(byId("plane-baseline").disabled, true);
+  requests[2].resolve({placement_nodes: 200, recommended_timesteps: 200000, plane_error: "PLANE supports up to 150 network nodes."});
   await new Promise(setImmediate);
   requests[1].resolve({placement_nodes: 50, recommended_timesteps: 50000});
   await new Promise(setImmediate);
   assert.equal(state.steps.value, 200000, "A stale circuit response must not replace the current recommendation.");
   assert.match(byId("network-hint").textContent, /200 placement nodes/);
+  assert.equal(byId("plane-baseline").disabled, true);
+  assert.equal(byId("plane-baseline").checked, false);
+  assert.match(byId("plane-hint").textContent, /150 network nodes/);
   state.width.value = 10;
   state.height.value = 10;
   state.updateSettings();

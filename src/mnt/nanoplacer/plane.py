@@ -34,10 +34,20 @@ def _bounded_placement(network: technology_network) -> tuple[cartesian_gate_layo
     return layout, mapping
 
 
+def plane_limit_error(nodes: int, outputs: int) -> str | None:
+    """Check the input network before training, independent of placement grid size."""
+    if nodes > _MAX_NODES or outputs > _MAX_NODES:
+        return (
+            f"PLANE supports up to {_MAX_NODES} network nodes and {_MAX_NODES} outputs. "
+            f"This circuit has {nodes} network nodes and {outputs} output{'s' if outputs != 1 else ''}."
+        )
+    return None
+
+
 def plane_baseline(network: technology_network, directory: Path) -> dict:
     """Use the agent's fanout-substituted network on PLANE's own 2DDWave grid."""
-    if network.size() > _MAX_NODES or network.num_pos() > _MAX_NODES:
-        return {"error": f"PLANE supports up to {_MAX_NODES} network nodes and {_MAX_NODES} outputs."}
+    if error := plane_limit_error(network.size(), network.num_pos()):
+        return {"error": error}
 
     result = _bounded_placement(network)
     if result is None:
