@@ -245,6 +245,8 @@ class Runs:
         return max(models, key=lambda path: path.stat().st_mtime, default=None)
 
     def state(self, run_dir: Path, *, include_log: bool = True) -> dict[str, Any]:
+        # Sample the process first so an exit can never pair a stale status with final files.
+        alive = self.active(run_dir)
         config = _read_json(run_dir / "config.json")
         state = {
             "status": "starting",
@@ -266,7 +268,6 @@ class Runs:
             state.get("verified_solution", state["solution_found"] and state["equivalent"] in {"STRONG", "WEAK"})
         )
         state["solution_found"] = state["verified_solution"]
-        alive = self.active(run_dir)
         cancelling = (run_dir / "cancel").exists()
         if alive and cancelling:
             state["status"] = "cancelling"
@@ -277,15 +278,16 @@ class Runs:
         # A worker may publish its final state just before exiting; keep starts locked until it exits.
         if alive and state["status"] in FINISHED:
             state["status"] = "cancelling" if cancelling else "running"
+        artifacts = [] if alive else _files(run_dir, state)
         state.update(
             id=run_dir.name,
             config=config,
             manifest=_read_json(run_dir / "manifest.json"),
             checkpoint_available=not alive and self.saved_model({**config, "resume_run_id": run_dir.name}) is not None,
             files=[
-                {"name": path.name, "size": path.stat().st_size, "url": f"/api/files/{run_dir.name}/{path.name}"}
-                for path in _files(run_dir, state)
-                if path.stat().st_size > 0 and not alive
+                {"name": path.name, "size": size, "url": f"/api/files/{run_dir.name}/{path.name}"}
+                for path in artifacts
+                if (size := path.stat().st_size) > 0
             ],
         )
         if include_log:

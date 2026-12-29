@@ -277,8 +277,11 @@ def test_gui_run_isolation_cancellation_and_artifacts(local_gui, monkeypatch: py
     (directory / "layouts" / "layout.fgl").write_text("<fgl/>", encoding="utf-8")
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3, "cells": []}), encoding="utf-8")
     assert client.get("/api/preview").get_json()["width"] == 4
-    assert client.get("/api/status").get_json()["run"]["files"] == []
-    assert client.get(f"/api/files/{run['id']}/layout.fgl").status_code == 404
+    with monkeypatch.context() as scoped:
+        scoped.setattr(gui, "_files", Mock(side_effect=AssertionError("The worker can still replace these files")))
+        assert client.get("/api/status").get_json()["run"]["files"] == []
+        assert client.get("/api/runs").get_json()["runs"][0]["files"] == []
+        assert client.get(f"/api/files/{run['id']}/layout.fgl").status_code == 404
     process.poll.return_value = 0
     artifact = client.get("/api/status").get_json()["run"]["files"][0]
     downloaded = client.get(artifact["url"])
