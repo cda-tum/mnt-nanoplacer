@@ -15,7 +15,8 @@ import pytest
 pytest.importorskip("flask")
 
 from mnt.nanoplacer import gui
-from mnt.nanoplacer.gui_worker import circuit_counts
+from mnt.nanoplacer.gui_worker import _Progress, circuit_counts
+from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 
 
 @pytest.fixture
@@ -450,7 +451,15 @@ def test_gui_history_replay_and_export_reject_unsafe_files(local_gui, tmp_path: 
     assert client.get(f"/api/preview?run_id={run['id']}&frame=0").get_json()["width"] == 2
     for frame in ("-1", "128", "0.5", "../config", "99999999999999999999"):
         assert client.get(f"/api/preview?run_id={run['id']}&frame={frame}").status_code == 400
+    # A worker can stop between writing a new frame and publishing its revision.
+    (directory / "status.json").write_text(json.dumps({"replay_count": 1, "preview_revision": 1}))
+    (directory / "replay" / "1.json").write_text(json.dumps({"revision": 2}))
+    (directory / "preview.json").write_text(json.dumps({"revision": 2}))
     assert client.get(f"/api/preview?run_id={run['id']}&frame=1").status_code == 404
+    assert client.get(f"/api/preview?run_id={run['id']}").status_code == 404
+    (directory / "status.json").write_text(json.dumps({"replay_count": 2}))
+    (directory / "replay" / "1.json").unlink()
+    (directory / "preview.json").unlink()
     for kind in ("metadata.json", "rewards.csv", "experiment.zip"):
         assert client.get(f"/api/export/{run['id']}/{kind}").status_code == 409
     process.poll.return_value = 0
@@ -529,6 +538,43 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     bundle.close()
     assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").data == b"<siqad/>"
     assert client.get(f"/api/export/{run['id']}/worker.log").status_code == 404
+
+
+def test_interrupted_sidb_save_excludes_mixed_artifacts(local_gui, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, client, process, _ = local_gui
+    config = {"technology": "SiDB", "layout_width": 4, "layout_height": 4, "optimize": False}
+    run = client.post("/api/start", json=config | {"minimal_layout_dimension": False}).get_json()["run"]
+    directory = app.extensions["nanoplacer_runs"].current
+    monkeypatch.chdir(directory)
+    progress = _Progress(directory)
+    env = NanoPlacementEnv(**config, verbose=0, on_best=progress.best)
+    for action in (4, 3, 0, 1, 7, 5, 15, 10, 15, 11, 15):
+        env.step(action)
+    first = progress.status["best_metrics"]
+    assert first["sidbs"] > 0
+    assert not list((directory / "layouts").glob(".layout-*.pending"))
+
+    # The second placement writes new SiDB files but cannot replace the gate layout.
+    env.reset()
+    (directory / "layouts/layout.tmp.fgl").mkdir()
+    for action in (3, 8, 1, 5, 9, 6, 7, 11):
+        env.step(action)
+    with pytest.raises(RuntimeError):
+        env.step(15)
+    assert env.best_metrics["wires"] < first["wires"]
+    assert env.best_metrics["sidbs"] != first["sidbs"]
+    process.poll.return_value = 1  # Simulate the worker exiting without another status update.
+    state = client.get("/api/status").get_json()["run"]
+    assert "Layout save interrupted" in state["error"]
+    assert not state["files"]
+    assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").status_code == 404
+    with (
+        client.get(f"/api/export/{run['id']}/experiment.zip") as response,
+        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
+    ):
+        assert not any(name.startswith("layouts/") for name in archive.namelist())
+        assert json.loads(archive.read("status.json"))["best_metrics"] == first
+        assert json.loads(archive.read("preview.json"))["metadata"]["layout_analysis"]["wires"] == first["wires"]
 
 
 def test_gui_seed_sweep_is_sequential_and_stop_cancels_pending(local_gui) -> None:

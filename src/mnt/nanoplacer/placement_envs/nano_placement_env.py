@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import gymnasium as gym
 import numpy as np
@@ -590,12 +591,21 @@ class NanoPlacementEnv(gym.Env):
             self.placement_times.append(time() - self.start)
             self.equivalent = equivalent
             self.best_metrics = metrics
+            pending = None
             if complete and self._candidate_verified:
                 self.verified_solution = True
+                if self.on_best is not None:
+                    # Technology files change before the callback publishes the matching FGL and metadata.
+                    # Leave the marker in place if either writer fails or the worker is killed.
+                    pending = Path("layouts").absolute() / f".layout-{uuid4().hex}.pending"
+                    pending.parent.mkdir(exist_ok=True)
+                    pending.touch(exist_ok=False)
                 self.save_layout()
             if self.on_best is not None:
                 # VecEnv resets terminal layouts immediately after step(), so snapshot here.
                 self.on_best(self)
+            if pending is not None:
+                pending.unlink()
 
         return float(reward), done
 

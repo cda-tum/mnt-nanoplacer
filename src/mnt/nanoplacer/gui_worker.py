@@ -249,6 +249,13 @@ class _Progress(BaseCallback):
             if "sidbs" in env.best_metrics:
                 analysis["sidbs"] = env.best_metrics["sidbs"]
             preview["metadata"]["layout_analysis"] = analysis
+        if verified:
+            output = self.run_dir / "layouts"
+            output.mkdir(exist_ok=True)
+            temporary = output / "layout.tmp.fgl"
+            layout_io.write_fgl_layout(env.layout, str(temporary))
+            temporary.replace(output / "layout.fgl")
+        preview["revision"] = self.status["preview_revision"] + 1
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -264,12 +271,6 @@ class _Progress(BaseCallback):
             else:
                 # ponytail: immutable bounded milestones; the live preview still retains every new best.
                 self.status["replay_truncated"] = True
-        if verified:
-            output = self.run_dir / "layouts"
-            output.mkdir(exist_ok=True)
-            temporary = output / "layout.tmp.fgl"
-            layout_io.write_fgl_layout(env.layout, str(temporary))
-            temporary.replace(output / "layout.fgl")
         self.status.update(
             best_placed=env.max_placed_nodes,
             total_nodes=len(env.actions),
@@ -284,7 +285,7 @@ class _Progress(BaseCallback):
             reported_dimensions=env.reported_dimensions,
             target_reproduced=env.target_reproduced,
             target_equivalent=env.target_equivalent,
-            preview_revision=self.status["preview_revision"] + 1,
+            preview_revision=preview["revision"],
         )
         if verified and self.status["first_solution_timestep"] is None:
             self.status.update(
