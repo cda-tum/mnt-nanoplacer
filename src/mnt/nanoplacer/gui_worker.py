@@ -278,6 +278,7 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
             reported_dimensions=env.reported_dimensions,

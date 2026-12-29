@@ -496,7 +496,11 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     assert metadata["status"]["status"] == "completed"
     rewards = client.get(f"/api/export/{run['id']}/rewards.csv")
     assert rewards.data.decode().splitlines() == ["timesteps,mean_reward", "10,-2.5", "20,3.5"]
-    (directory / "status.json").write_text(json.dumps({"status": "completed", "best_metrics": {"sidbs": 12}}))
+    (directory / "layouts" / "old_ROW_sidb.svg").write_text("<svg/>")
+    (directory / "status.json").write_text(
+        json.dumps({"status": "completed", "best_metrics": {"sidbs": 12}, "sidb_dot": "mux21_ROW_sidb.dot"})
+    )
+    assert client.get(f"/api/files/{run['id']}/old_ROW_sidb.svg").status_code == 404
     archive_write = zipfile.ZipFile.write
 
     def write_without_lock(archive, *args, **kwargs):

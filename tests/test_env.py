@@ -151,6 +151,33 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path, monkeypa
     assert not dot.with_suffix(".svg").exists()
 
 
+def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    actions = (3, 6, 0, 1, 7, 2, 5, 8, 11)
+    first = NanoPlacementEnv(technology="SiDB", verbose=0)
+    for action in actions:
+        first.step(action)
+    files = tmp_path / "layouts"
+    previous = {path: path.read_bytes() for path in files.glob("mux21_ROW_sidb.*")}
+    assert len(previous) == 3
+
+    second = NanoPlacementEnv(technology="SiDB", verbose=0, optimize=False)
+    with patch("mnt.pyfiction.physical_design.apply_bestagon_library", side_effect=ValueError("unsupported gate")):
+        for action in actions:
+            second.step(action)
+    assert second.verified_solution
+    assert "sidbs" not in second.best_metrics
+    (new_dot,) = set(files.glob("*.dot")) - previous.keys()
+    assert not new_dot.with_suffix(".svg").exists()
+    assert not new_dot.with_suffix(".sqd").exists()
+
+    second.save_layout()
+    assert sidb_io.read_sqd_layout(str(new_dot.with_suffix(".sqd"))).num_dots() == second.best_metrics["sidbs"]
+    assert all(path.read_bytes() == data for path, data in previous.items())
+
+
 def test_action_masks_are_plain_booleans(env: NanoPlacementEnv) -> None:
     masks = env.action_masks()
 

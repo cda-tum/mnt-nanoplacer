@@ -160,6 +160,7 @@ def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
     # A locked drawing can survive a failed Bestagon export. Only serve the latest verified pair.
     metrics = state.get("best_metrics")
     mapped = isinstance(metrics, dict) and "sidbs" in metrics
+    sidb_dot = state.get("sidb_dot")
     return sorted(
         path
         for folder in ("layouts", "models")
@@ -168,6 +169,7 @@ def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
+        and (not sidb_dot or not path.stem.endswith("_ROW_sidb") or path.with_suffix(".dot").name == sidb_dot)
         and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))
         and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
     )

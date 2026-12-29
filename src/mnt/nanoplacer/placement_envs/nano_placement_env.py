@@ -100,7 +100,7 @@ class NanoPlacementEnv(gym.Env):
         self.equivalent: str | None = None
         self.verified_solution = False
         self.best_metrics: dict[str, int] = {}
-        self._sidb_exports: set[Path] = set()
+        self.sidb_dot: Path | None = None
         self.first_solution_time: float | None = None
         self._candidate_verified = False
         dimensions = layout_dimensions.get(self.clocking_scheme, {}).get(benchmark, {}).get(function)
@@ -272,7 +272,7 @@ class NanoPlacementEnv(gym.Env):
             qca_io.write_qca_layout_svg(cell_layout, str(path), simple=len(self.actions) > 200)
         elif self.technology.lower() == "sidb":
             hex_layout = physical_design.hexagonalization(self.layout)
-            path = output_dir / f"{self.function}_ROW_sidb.dot"
+            path = self._sidb_output(output_dir)
             layout_io.write_dot_layout(hex_layout, str(path))
             self._save_sidb_cells(hex_layout, path)
         elif self.technology.lower() == "gate-level":
@@ -288,6 +288,26 @@ class NanoPlacementEnv(gym.Env):
             msg = f"Not a supported technology: {self.technology}"
             raise ValueError(msg)
 
+    def _sidb_output(self, directory: Path) -> Path:
+        """Reserve one basename per run, even when multiple runs share layouts/."""
+        if self.sidb_dot is not None and self.sidb_dot.parent == directory.absolute():
+            # Never put a new DOT next to an older drawing, even if a viewer has locked it.
+            with suppress(OSError):
+                for suffix in (".svg", ".sqd"):
+                    self.sidb_dot.with_suffix(suffix).unlink(missing_ok=True)
+                return directory / self.sidb_dot.name
+
+        run = 1
+        while True:
+            stem = self.function if run == 1 else f"{self.function}_{run}"
+            dot = directory / f"{stem}_ROW_sidb.dot"
+            if not any(dot.with_suffix(ext).exists() for ext in (".svg", ".sqd")):
+                with suppress(FileExistsError):
+                    dot.touch(exist_ok=False)
+                    self.sidb_dot = dot.absolute()
+                    return dot
+            run += 1
+
     def _save_sidb_cells(self, hex_layout: layouts.hexagonal_gate_layout, dot: Path) -> None:
         """Map the same hexagonal gate layout to Bestagon once per new verified best."""
         svg, sqd = dot.with_suffix(".svg"), dot.with_suffix(".sqd")
@@ -300,15 +320,13 @@ class NanoPlacementEnv(gym.Env):
                 sidb_io.write_sqd_layout(cells, str(design))
                 for staged, destination in ((drawing, svg), (design, sqd)):
                     staged.replace(destination)
-                    self._sidb_exports.add(destination.absolute())
             self.best_metrics["sidbs"] = cells.num_dots()
         except (ValueError, OverflowError, RuntimeError, OSError) as exc:
             self.best_metrics.pop("sidbs", None)
             # Clean up only this run's files. A locked drawing must not interrupt the best-layout callback.
-            for path in self._sidb_exports:
+            for path in (svg, sqd):
                 with suppress(OSError):
                     path.unlink(missing_ok=True)
-            self._sidb_exports.clear()
             logging.getLogger(__name__).warning("SiDB export unavailable. Kept the gate layout in %s. %s", dot, exc)
 
     def place_node_with_1_input(self, x: int, y: int, signal: layouts.layout_object_id) -> layouts.layout_object_id:

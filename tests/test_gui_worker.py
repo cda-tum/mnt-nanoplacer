@@ -62,14 +62,19 @@ def test_locked_sidb_exports_preserve_the_verified_result(tmp_path: Path, monkey
     env = NanoPlacementEnv(technology="SiDB", verbose=0, on_best=progress.best)
     # Block the second replacement and simulate a locked first drawing during cleanup.
     outputs = tmp_path / "layouts"
-    (outputs / "mux21_ROW_sidb.sqd").mkdir(parents=True)
-    unlink = Path.unlink
+    replace, unlink = Path.replace, Path.unlink
+
+    def locked_sqd(path, target):
+        if target.absolute() == outputs / "mux21_ROW_sidb.sqd":
+            raise PermissionError
+        return replace(path, target)
 
     def locked_svg(path, **kwargs):
-        if path == outputs / "mux21_ROW_sidb.svg":
+        if path.absolute() == outputs / "mux21_ROW_sidb.svg":
             raise PermissionError
         unlink(path, **kwargs)
 
+    monkeypatch.setattr(Path, "replace", locked_sqd)
     monkeypatch.setattr(Path, "unlink", locked_svg)
     for action in (3, 6, 0, 1, 7, 2, 5, 8, 11):
         env.step(action)
@@ -77,6 +82,13 @@ def test_locked_sidb_exports_preserve_the_verified_result(tmp_path: Path, monkey
     assert "sidbs" not in progress.status["best_metrics"]
     assert (outputs / "layout.fgl").is_file()
     assert (outputs / "mux21_ROW_sidb.dot").is_file()
+
+    # With the old drawing still locked, the next export must use a separate name.
+    env.save_layout()
+    progress.best(env)
+    assert progress.status["sidb_dot"] == "mux21_2_ROW_sidb.dot"
+    assert (outputs / "mux21_2_ROW_sidb.sqd").is_file()
+    assert progress.status["best_metrics"]["sidbs"] > 0
 
 
 def test_plane_reference_preserves_duplicated_input_mapping(tmp_path: Path) -> None:
@@ -189,6 +201,7 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
         actions=[0, 1],
         verified_solution=False,
         equivalent="NO",
+        sidb_dot=None,
         best_metrics={"width": 2, "height": 1, "area": 2, "wires": 0, "crossings": 0},
         first_solution_time=None,
         reported_dimensions=None,
