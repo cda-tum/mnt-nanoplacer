@@ -229,6 +229,7 @@ class _Progress(BaseCallback):
     def search_progress(self, attempts: int) -> bool:
         """Keep post-training search separate from PPO episodes and allow cancellation."""
         self.cancelled = (self.run_dir / "cancel").exists()
+        self.status["policy_guided"] = True
         self.status["search_steps"] = attempts
         if not attempts or self.cancelled or monotonic() - self.last_write >= 0.25:
             self.publish()

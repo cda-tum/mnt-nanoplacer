@@ -4,12 +4,14 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
+import torch
 from gymnasium.utils.env_checker import check_env
 from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 from mnt.pyfiction.networks import io as network_io
 from mnt.pyfiction.physical_design import path_finding
 from mnt.pyfiction.sidb import io as sidb_io
+from sb3_contrib import MaskablePPO
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.recovery import recover_layout
@@ -497,11 +499,30 @@ def test_routing_attempts_are_bounded_on_large_grids() -> None:
     assert env.current_tries == 16
 
 
-def test_beam_search_only_exports_verified_winner(env, tmp_path) -> None:
+@pytest.fixture
+def policy(env):
+    return MaskablePPO("MlpPolicy", env, seed=42, device="cpu", n_steps=8, batch_size=8).policy
+
+
+def test_beam_search_follows_policy_within_legal_tiles(env, policy) -> None:
+    # Give a forbidden interior tile the highest probability, then prefer one legal input.
+    with torch.no_grad():
+        policy.action_net.weight.zero_()
+        policy.action_net.bias.zero_()
+        policy.action_net.bias[map_to_discrete(1, 1, env.layout_width)] = 100
+        policy.action_net.bias[map_to_discrete(0, 2, env.layout_width)] = 20
+
+    with patch.object(NanoPlacementEnv, "_place_node", return_value=False) as place:
+        recover_layout(env, policy, seed=42, budget=len(env.actions))
+    assert place.call_args_list[0].args[:2] == (0, 2)
+    assert all(call.args[:2] != (1, 1) for call in place.call_args_list)
+
+
+def test_beam_search_only_exports_verified_winner(env, policy, tmp_path) -> None:
     env.optimize = False
     saved = []
     env.on_best = lambda current: saved.append(current.current_node)
-    recover_layout(env, seed=42, budget=2000)
+    recover_layout(env, policy, seed=42, budget=2000)
     assert 0 < env.search_steps <= 2000
     assert saved == list(range(1, len(env.actions) + 1))
     (path,) = (tmp_path / "layouts").glob("*.fgl")
@@ -510,9 +531,9 @@ def test_beam_search_only_exports_verified_winner(env, tmp_path) -> None:
     assert verification.gate_level_drvs(layout) == (0, 0)
 
 
-def test_beam_search_honors_budget_and_cancellation(env, tmp_path) -> None:
+def test_beam_search_honors_budget_and_cancellation(env, policy, tmp_path) -> None:
     env.on_best = Mock()
-    recover_layout(env, seed=42, budget=16)
+    recover_layout(env, policy, seed=42, budget=16)
     assert env.search_steps == 16
     env.on_best.assert_not_called()
     assert not (tmp_path / "layouts").exists()
@@ -523,7 +544,7 @@ def test_beam_search_honors_budget_and_cancellation(env, tmp_path) -> None:
         attempts.append(count)
         return len(attempts) != 2
 
-    recover_layout(env, seed=42, budget=2000, progress=cancel)
+    recover_layout(env, policy, seed=42, budget=2000, progress=cancel)
     assert env.search_steps == 128
     assert attempts == [0, 128]
     env.on_best.assert_not_called()

@@ -85,7 +85,7 @@ def create_layout(
     The optional routing fallback retries both inputs in reverse order when only
     the second route fails. It uses a separate checkpoint.
     If training exhausts its budget without a verified solution, a bounded
-    beam search can recover a layout independently of the saved policy.
+    beam search uses the trained policy to guide placement without further training.
     Return False from on_search to cancel the search.
     """
     if time_steps is not None and (type(time_steps) is not int or time_steps <= 0):
@@ -172,8 +172,8 @@ def create_layout(
     _save_checkpoint(model, model_path)
     if beam_search and not env.verified_solution and model.num_timesteps - initial_step >= time_steps:
         if verbose:
-            print("PPO finished without a verified layout. Trying bounded beam search.")
-        recover_layout(env, seed, min(time_steps, 50_000), on_search)
+            print("PPO finished without a verified layout. Trying policy-guided beam search.")
+        recover_layout(env, model.policy, seed, min(time_steps, 50_000), on_search)
         if verbose:
             print(f"Beam search tried {env.search_steps} placements. Verified layout: {env.verified_solution}")
 
@@ -274,7 +274,7 @@ def start() -> None:
         "--no-beam-search",
         action="store_false",
         dest="beam_search",
-        help="Skip the bounded search after unsuccessful training.",
+        help="Skip policy-guided beam search after unsuccessful training.",
     )
     parser.add_argument("--seed", type=int, help="Random seed for training and checkpoint resumption.")
     parser.add_argument(

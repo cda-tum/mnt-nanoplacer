@@ -422,7 +422,7 @@
     byId("elapsed-value").textContent = elapsed(run.elapsed);
     byId("placed-value").textContent = run.total_nodes == null ? count(run.best_placed) : `${count(run.best_placed)} / ${count(run.total_nodes)}`;
     byId("progress-label").textContent = actual > total ? "Finishing rollout" : `${count(actual)} / ${count(total)} timesteps`;
-    if (run.search_steps != null && active) byId("progress-label").textContent = "Beam search";
+    if (run.search_steps != null && active) byId("progress-label").textContent = beamLabel(run);
     let outcome;
     if (run.error) outcome = run.error;
     else if (run.verified_solution || run.solution_found) {
@@ -431,7 +431,7 @@
         WEAK: "Weak equivalence verified. Timing differs.",
       };
       outcome = equivalence[run.equivalent] || "Complete layout found · equivalence not verified.";
-      if (run.search_steps != null) outcome = `Beam search found the layout after ${count(run.search_steps)} attempts. ${outcome}`;
+      if (run.search_steps != null) outcome = `${beamLabel(run)} found the layout after ${count(run.search_steps)} attempts. ${outcome}`;
     }
     else if (active && run.search_steps != null) outcome = `Trying alternative placements after training · ${count(run.search_steps)} attempts`;
     else if (run.complete_candidate) outcome = "All gates placed. Equivalence unverified.";
@@ -483,11 +483,15 @@
     }
   }
 
+  function beamLabel(item) {
+    return item?.policy_guided ? "Policy-guided beam search" : "Beam search";
+  }
+
   function renderLearning() {
     byId("ppo-epochs").textContent = count(run?.ppo_epochs);
     byId("ppo-epochs-total").textContent = count(run?.ppo_epochs_total);
     let learning = "Epochs count PPO optimization passes, not environment steps. Training episodes are online exploration, not an independent policy evaluation.";
-    if (run?.search_steps != null) learning = `Beam search tried ${count(run.search_steps)} placements after training. The charts only include PPO timesteps. ${learning}`;
+    if (run?.search_steps != null) learning = `${beamLabel(run)} tried ${count(run.search_steps)} placements after training. The charts only include PPO timesteps. ${learning}`;
     else if (run?.ppo_epochs == null) learning = `${activeStates.has(run?.status) ? "Waiting for PPO learning statistics…" : "PPO learning statistics are available for new runs."} ${learning}`;
     else if (run.first_solution_ppo_epochs_total === 0) learning = `First verified solution was found before any PPO training epoch: successful exploration, not evidence of a learned policy. ${learning}`;
     else if (run.first_solution_ppo_epochs === 0 && run.first_solution_ppo_epochs_total > 0) learning = `First verified solution preceded this run's first PPO training epoch, using a previously trained checkpoint (${count(run.first_solution_ppo_epochs_total)} epochs). ${learning}`;
@@ -602,6 +606,7 @@
       const row = document.createElement("tr");
       const metrics = item.best_metrics || {};
       const analysis = item.verified_solution ? item.layout_analysis : null;
+      const search = item.search_steps == null ? "" : item.policy_guided ? " · guided beam" : " · beam";
       const values = [
         item.config.function,
         `${count(item.config.seed)} · ${item.config.resume ? "resumed" : "fresh"}`,
@@ -611,7 +616,7 @@
         `${count(metrics.wires)} / ${count(metrics.crossings)}`,
         count(analysis?.critical_path),
         count(analysis?.cycles_per_result),
-        item.verified_solution || item.solution_found ? `${item.equivalent || "Yes"}${item.search_steps != null ? " · beam" : ""}` : item.complete_candidate ? "No" : "—",
+        item.verified_solution || item.solution_found ? `${item.equivalent || "Yes"}${search}` : item.complete_candidate ? "No" : "—",
         elapsed(item.first_solution_time),
         elapsed(item.elapsed),
       ];
@@ -757,7 +762,7 @@
     byId("preview-kind").textContent = complete ? "Verified layout" : "Placement · not verified";
     byId("preview-kind").dataset.complete = String(complete);
     const metadata = current ? preview?.metadata : null;
-    const phase = metadata?.search_steps != null ? "beam search" : `step ${count(metadata?.timestep)}`;
+    const phase = metadata?.search_steps != null ? beamLabel(run).toLowerCase() : `step ${count(metadata?.timestep)}`;
     byId("layout-analysis").hidden = !complete || !metadata?.layout_analysis;
     byId("replay-summary").textContent = replayFrame === null
       ? `Latest best placement · ${count(run?.replay_count || 0)} saved improvements${run?.replay_truncated ? " (recording limit reached; latest result still updates)" : ""}.`

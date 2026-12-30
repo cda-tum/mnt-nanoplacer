@@ -23,7 +23,7 @@ layout_dimensions = {
             "1bitAdderMaj": (18, 18),
             "cm82a_5": (25, 25),
             "2bitAdderMaj": (29, 28),
-            "xor5Maj": (30, 45),
+            "xor5Maj": (30, 43),
             "parity": (48, 48),
         },
         "ISCAS85": {

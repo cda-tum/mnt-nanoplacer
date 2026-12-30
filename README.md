@@ -128,8 +128,9 @@ Use `--stop-on-solution` or `stop_on_solution=True` to stop and save a checkpoin
 Otherwise, training continues and NanoPlaceR keeps the verified layout with the smallest area, breaking ties by
 wire count and then crossing count. This ranking is independent of the PPO reward.
 
-If PPO finishes its budget without a verified layout, NanoPlaceR tries a bounded beam search on the same grid.
-It keeps several promising partial placements at each step and verifies the winning sequence before export.
+If PPO finishes its budget without a verified layout, NanoPlaceR runs policy-guided beam search on the same grid.
+For each partial layout, the trained policy scores the legal tiles for the next gate. The search also explores
+other legal choices and favors short routes. NanoPlaceR verifies the winning placement before export.
 This adds at most one search attempt per requested training step, up to 50,000 attempts. Search attempts do
 not train the agent or change its checkpoint. The GUI labels these solutions separately. For PPO-only experiments,
 use `--no-beam-search` or `beam_search=False` in Python.
