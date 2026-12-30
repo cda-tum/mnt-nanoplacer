@@ -27,6 +27,7 @@
   let run = null;
   let activeRun = null;
   let selectedRunId = null;
+  let loadingRunId = null;
   let recentRuns = [];
   let historyKey = null;
   let comparisonKey = null;
@@ -169,6 +170,7 @@
     byId("dimension-warning").textContent = capacityWarning;
     byId("dimension-warning").hidden = !capacityWarning;
     height.setCustomValidity(area > catalog.limits.max_tiles ? `Use at most ${numbers.format(catalog.limits.max_tiles)} tiles.` : capacityWarning);
+    byId("step-label").textContent = resume.checked ? "Additional timesteps" : "Timesteps per run";
     const seeds = Number(seedCount.value);
     seed.setCustomValidity(Number(seed.value) + seeds - 1 > 4294967295 ? "The final seed must not exceed 4294967295." : "");
     byId("seed-summary").textContent = seeds > 1 ? `${count(seeds)} seeds` : `Seed ${count(Number(seed.value))}`;
@@ -188,15 +190,22 @@
     resumeKey = key;
     window.clearTimeout(resumeTimer);
     canResume = false;
-    resume.disabled = true;
-    resumeChecking = settings.seed_count === 1;
-    if (!resumeChecking) {
-      resume.disabled = !resumeRunId;
-      if (!resumeRunId) resume.checked = false;
+    // A transient edit or failed check must never turn a requested resume into a fresh run.
+    resume.disabled = !resume.checked;
+    resumeChecking = false;
+    if (settings.seed_count !== 1) {
+      byId("resume-hint").textContent = resume.checked
+        ? "Resume requires one seed. Uncheck Resume to start independent runs."
+        : "Multiple seeds start independently. Resume is available for one seed only.";
       if (resume.checked) byId("advanced-settings").open = true;
+      return;
     }
-    byId("resume-hint").textContent = resumeChecking ? "Checking for a compatible checkpoint…" : "Multiple seeds start independently; resume is available for one seed only.";
-    if (!resumeChecking) return;
+    if (!settings.time_steps || !settings.layout_width || !settings.layout_height) {
+      byId("resume-hint").textContent = "Enter the grid size and budget to check the checkpoint.";
+      return;
+    }
+    resumeChecking = true;
+    byId("resume-hint").textContent = "Checking for a compatible checkpoint…";
     resumeTimer = window.setTimeout(async () => {
       try {
         const data = await api("/api/resume-check", {...settings, resume: false});
@@ -211,8 +220,7 @@
       } finally {
         if (resumeEpoch === epoch) {
           resumeChecking = false;
-          resume.disabled = !canResume && !resumeRunId;
-          if (!canResume && !resumeRunId) resume.checked = false;
+          resume.disabled = !canResume && !resume.checked;
           if (resume.checked && !canResume) byId("advanced-settings").open = true;
           updateDisabled();
         }
@@ -223,16 +231,21 @@
   function updateDisabled() {
     const active = Boolean(activeStates.has(activeRun?.status) || batch?.remaining);
     fields.disabled = !catalog || !statusReady || pending || active;
-    byId("start-button").disabled = !catalog || !statusReady || pending || active || gridTooSmall() || (automaticSteps.checked && !automaticBudgetResolved) || (resume.checked && (resumeChecking || !canResume));
+    byId("start-button").disabled = fields.disabled || Boolean(loadingRunId) || gridTooSmall()
+      || circuitError?.cause === 400 || (automaticSteps.checked && !automaticBudgetResolved)
+      || (resume.checked && (resumeChecking || !canResume));
     byId("start-button").textContent = pending ? "Starting…" : active ? "Experiment in progress"
       : resume.checked ? `Resume ${circuit.value}` : Number(seedCount.value) > 1 ? "Start seed series" : "Start experiment";
     byId("cancel-button").hidden = !active;
     byId("cancel-button").disabled = cancelling || activeRun?.status === "cancelling";
     byId("cancel-button").textContent = cancelling || activeRun?.status === "cancelling" ? "Stopping…" : batch?.remaining ? "Stop seed series" : "Stop active run";
-    byId("repeat-settings").disabled = !run || active || pending;
-    byId("continue-run").disabled = !run?.checkpoint_available || active || pending || activeStates.has(run?.status);
+    byId("run-history").disabled = pending;
+    const locked = !run || active || pending || Boolean(loadingRunId);
+    byId("repeat-settings").disabled = locked;
+    byId("continue-run").disabled = locked || !run?.checkpoint_available || activeStates.has(run?.status);
     byId("continue-run").title = run?.checkpoint_available ? "Copy these settings and continue this exact run's checkpoint." : "No saved checkpoint is available for this run.";
-    byId("clear-resume-source").hidden = !resumeRunId;
+    byId("clear-resume-source").hidden = !resumeRunId || !resume.checked;
+    byId("batch-summary").hidden = !batch || run?.manifest?.batch_id !== batch.id;
     byId("active-run-note").hidden = !active || !selectedRunId || selectedRunId === activeRun.id;
     byId("active-run-note").textContent = active ? `Viewing a saved run. ${activeRun.config.function} · seed ${activeRun.config.seed} is ${activeRun.status}${batch?.remaining ? "; the seed series is still in progress" : ""}. Stop controls the active experiment, not the saved run.` : "";
   }
@@ -345,7 +358,6 @@
     const wasActive = activeStates.has(activeRun?.status);
     activeRun = data.run;
     batch = data.batch;
-    byId("batch-summary").hidden = !batch;
     if (batch) byId("batch-summary").textContent = `Seed series · ${count(batch.completed)} / ${count(batch.total)} finished · ${count(batch.verified)} verified${batch.cancelled ? ` · ${count(batch.cancelled)} cancelled` : ""} · ${count(batch.remaining)} remaining.`;
     if (!selectedRunId || selectedRunId === activeRun?.id) renderRun(activeRun);
     if (wasActive && !activeStates.has(activeRun?.status)) {
@@ -511,7 +523,7 @@
     const select = byId("run-history");
     select.replaceChildren(new Option("Latest experiment / follow active run", ""), ...recentRuns.map(item =>
       new Option(`${item.config.function} · seed ${item.config.seed} · ${item.status} · ${item.id.slice(0, 8)}`, item.id)));
-    select.value = selectedRunId || "";
+    select.value = loadingRunId || selectedRunId || "";
     renderComparison();
   }
 
@@ -634,17 +646,25 @@
   }
 
   async function selectRun(id) {
+    if (pending) return;
     const epoch = ++selectionEpoch;
-    selectedRunId = id || null;
+    loadingRunId = id || null;
     byId("run-history").value = id || "";
     stopReplay();
+    updateDisabled();
     try {
-      const data = selectedRunId ? await api(`/api/runs/${encodeURIComponent(id)}`) : {run: activeRun};
+      const data = id ? await api(`/api/runs/${encodeURIComponent(id)}`) : {run: activeRun};
       if (epoch !== selectionEpoch) return;
+      selectedRunId = id || null;
       renderRun(data.run);
-      updateDisabled();
     } catch (error) {
       if (epoch === selectionEpoch) message(`Could not open this run. ${error.message}`);
+    } finally {
+      if (epoch === selectionEpoch) {
+        loadingRunId = null;
+        byId("run-history").value = selectedRunId || "";
+        updateDisabled();
+      }
     }
   }
 
@@ -877,10 +897,11 @@
     event.preventDefault();
     if (!catalog || !statusReady || pending || activeStates.has(activeRun?.status) || batch?.remaining) return;
     updateSettings();
-    if (gridTooSmall() || (automaticSteps.checked && !automaticBudgetResolved)) return;
+    if (byId("start-button").disabled) return;
     if (!form.reportValidity()) return;
     if (Number(width.value) * Number(height.value) > catalog.limits.max_tiles) {
       message(`Use at most ${count(catalog.limits.max_tiles)} tiles.`);
+      byId("message").scrollIntoView({block: "nearest"});
       return;
     }
     pending = true;
@@ -888,18 +909,21 @@
     updateDisabled();
     message("");
     try {
-      if (resume.checked) {
-        const compatible = await api("/api/resume-check", config());
+      const settings = config();
+      if (settings.resume) {
+        const compatible = await api("/api/resume-check", settings);
         if (!compatible.can_resume) throw new Error(compatible.reason || "No compatible checkpoint is available.");
       }
+      const started = await api("/api/start", settings);
       selectedRunId = null;
       selectionEpoch += 1;
       byId("run-history").value = "";
-      renderStatus(await api("/api/start", config()));
+      renderStatus(started);
       if (window.matchMedia("(max-width: 700px)").matches) byId("preview-card").scrollIntoView();
       historyUpdated = 0;
     } catch (error) {
       message(`Could not start the experiment. ${error.message}`);
+      byId("message").scrollIntoView({block: "nearest"});
     } finally {
       pending = false;
       statusEpoch += 1;
@@ -931,7 +955,13 @@
     if (automaticSteps.checked && circuitInfo) steps.value = circuitInfo.recommended_timesteps;
     updateSettings();
   });
-  for (const element of [circuit, clocking, technology, minimum, optimize, stopOnSolution, resume]) element.addEventListener("change", updateSettings);
+  resume.addEventListener("change", () => {
+    if (!resume.checked) resumeRunId = null;
+    resume.disabled = !resume.checked && !canResume;
+    message("");
+    updateSettings();
+  });
+  for (const element of [circuit, clocking, technology, minimum, optimize, stopOnSolution]) element.addEventListener("change", updateSettings);
   for (const element of [width, height, steps, seed, seedCount]) element.addEventListener("input", updateSettings);
   byId("run-history").addEventListener("change", event => selectRun(event.target.value));
   byId("matching-runs").addEventListener("change", renderComparison);
@@ -947,7 +977,7 @@
     restoreConfig({...run.config, resume: true, resume_run_id: run.id, seed_count: 1, minimal_layout_dimension: false, automatic_time_steps: false});
     byId("advanced-settings").open = true;
     byId("configuration-title").scrollIntoView({block: "nearest"});
-    message(`Resuming ${run.config.function} from ${run.id.slice(0, 8)}. Set the additional steps for the new run.`, "info");
+    message("");
   });
   byId("clear-resume-source").addEventListener("click", () => {
     resumeRunId = null;
@@ -1134,6 +1164,7 @@
     } catch (error) { message(`Fullscreen is unavailable. ${error.message}`); }
   });
   document.addEventListener("fullscreenchange", () => {
+    byId(document.fullscreenElement ? "preview-card" : "workspace").prepend(byId("message"));
     const button = byId("fullscreen-view");
     button.disabled = !document.fullscreenElement && !preview;
     button.title = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen layout";
