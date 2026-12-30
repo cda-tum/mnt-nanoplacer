@@ -74,11 +74,13 @@ def create_layout(
     callback: BaseCallback | None = None,
     stop_on_solution: bool = False,
 ) -> None:
-    """Train a placer; an omitted timestep budget scales with the number of placement nodes.
+    """Train a placer and save its best layout and model checkpoint.
 
-    on_target runs once when the reported grid has been verified and saved before optimization.
-    routing_fallback experimentally retries blocked two-input routes in reverse order.
-    It uses separate checkpoints so normal runs do not silently resume a changed search.
+    The Python defaults use the reported grid, a fresh model and post-layout
+    optimization for 2DDWave. An omitted budget scales with the placement node count.
+    The on_target callback receives the verified reported grid before optimization.
+    The optional routing fallback retries both inputs in reverse order when only
+    the second route fails. It uses a separate checkpoint.
     """
     if time_steps is not None and (type(time_steps) is not int or time_steps <= 0):
         msg = "Timesteps must be a positive integer or None for an automatic budget"

@@ -75,7 +75,7 @@ def layout_state(env: NanoPlacementEnv) -> tuple:
 
 
 def verify_trace(baseline: type, candidate: type, circuit: str, seed: int, steps: int, output: Path) -> dict:
-    """Feed both environments identical legal actions and compare their complete state."""
+    """Compare masks, transitions, placement state and routing topology under identical actions."""
     output.mkdir(parents=True, exist_ok=False)
     rng = np.random.default_rng(seed)
     envs = [environment(baseline, circuit), environment(candidate, circuit)]

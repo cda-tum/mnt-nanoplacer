@@ -26,6 +26,16 @@ CONFIG = {
 }
 
 
+def _run_worker(directory: Path, *, exit_code: int = 0, **overrides) -> dict:
+    (directory / "config.json").write_text(json.dumps(CONFIG | overrides))
+    assert gui_worker.run_worker(directory) == exit_code
+    return json.loads((directory / "status.json").read_text())
+
+
+def _small_model(*args, **kwargs):
+    return MaskablePPO(*args, **(kwargs | {"n_steps": 8, "batch_size": 8, "n_epochs": 2}))
+
+
 @pytest.mark.parametrize("clocking_scheme", ["2DDWave", "USE", "RES", "ESR"])
 def test_preview_preserves_native_layers_edges_and_clocks(clocking_scheme: str) -> None:
     layout = layouts.cartesian_gate_layout((3, 3, 2), clocking_scheme)
@@ -95,8 +105,6 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    config = CONFIG | {"resume": True, "technology": "QCA"}
-    (tmp_path / "config.json").write_text(json.dumps(config))
 
     def place_known_actions(**kwargs) -> None:
         assert kwargs["reset_model"] is False
@@ -110,7 +118,10 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
         callback = kwargs["callback"]
         callback.init_callback(model)
         callback.on_training_start({}, {})
-        actions = (3, 6, 0, 1, 7, 2, 5, 8, 11) if complete else (3, 3)
+        # Occupy a tile twice for a partial episode, then improve after the automatic reset.
+        actions = (3, 3)
+        if complete:
+            actions += (3, 6, 0, 1, 7, 2, 5, 8, 11)
         for action in actions:
             _, _, done, infos = wrapped.step([action])
             model.num_timesteps += 1
@@ -121,11 +132,10 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
         wrapped.close()
 
     monkeypatch.setattr(gui_worker, "create_layout", place_known_actions)
-    assert gui_worker.run_worker(tmp_path) == 0
-    status = json.loads((tmp_path / "status.json").read_text())
+    status = _run_worker(tmp_path, resume=True, technology="QCA")
     assert status["status"] == "completed"
-    assert status["timesteps"] == (9 if complete else 2)
-    assert status["episodes"] == 1
+    assert status["timesteps"] == (11 if complete else 2)
+    assert status["episodes"] == (2 if complete else 1)
     assert status["best_placed"] == (9 if complete else 1)
     assert status["total_nodes"] == 9
     assert status["solution_found"] is complete
@@ -135,24 +145,25 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     assert status["complete_episodes"] == int(complete)
     assert status["routing_failures"] == 0
     assert status["equivalent"] == ("STRONG" if complete else None)
-    assert status["preview_revision"] == (9 if complete else 1)
+    assert status["preview_revision"] == status["best_placed"]
     assert status["mean_reward"] is None  # Unmonitored test environments have no episode-return data.
     assert status["reward_window"] == 0
     assert status["reward_history"] == []
-    assert status["replay_count"] == (9 if complete else 1)
+    frames = [json.loads((tmp_path / f"replay/{i}.json").read_text()) for i in range(status["replay_count"])]
+    assert [frame["metadata"]["placed"] for frame in frames] == list(range(1, status["best_placed"] + 1))
+    assert frames[0]["cells"][0]["type"] == "pi"
     assert status["stop_reason"] == "budget"
-    if complete:
-        assert status["first_solution_time"] >= 0
-        assert status["best_metrics"]["area"] > 0
     preview = json.loads((tmp_path / "preview.json").read_text())
     assert len(preview["cells"]) >= status["best_placed"]
     analysis = status["layout_analysis"]
     assert preview["metadata"].get("layout_analysis") == analysis
     if complete:
+        assert status["first_solution_time"] >= 0
+        assert status["best_metrics"]["area"] > 0
         assert analysis["gate_counts"] == {"AND": 2, "OR": 1, "NOT": 1}
         assert (analysis["critical_path"], analysis["cycles_per_result"]) == (6, 1)
         assert analysis["rule_errors"] == 0
-        assert json.loads((tmp_path / "replay/8.json").read_text())["metadata"]["layout_analysis"] == analysis
+        assert frames[-1]["metadata"]["layout_analysis"] == analysis
     else:
         assert analysis is None
     assert (tmp_path / "layouts/layout.fgl").exists() is complete
@@ -229,15 +240,9 @@ def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG))
     (tmp_path / "cancel").touch()
-
-    def small_model(*args, **kwargs):
-        return MaskablePPO(*args, **(kwargs | {"n_steps": 8, "batch_size": 8}))
-
-    monkeypatch.setattr(main, "MaskablePPO", small_model)
-    assert gui_worker.run_worker(tmp_path) == 0
-    status = json.loads((tmp_path / "status.json").read_text())
+    monkeypatch.setattr(main, "MaskablePPO", _small_model)
+    status = _run_worker(tmp_path)
     assert status["status"] == "cancelled"
     assert status["timesteps"] == 1
     assert status["solution_found"] is False
@@ -253,15 +258,13 @@ def test_worker_failure_is_recorded_without_exposing_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG))
 
     def fail(**_kwargs) -> None:
         msg = "private exception details"
         raise RuntimeError(msg)
 
     monkeypatch.setattr(gui_worker, "create_layout", fail)
-    assert gui_worker.run_worker(tmp_path) == 1
-    status = json.loads((tmp_path / "status.json").read_text())
+    status = _run_worker(tmp_path, exit_code=1)
     assert status["status"] == "failed"
     assert status["error"] == "Training failed. See worker.log for details."
     assert "private exception details" in capsys.readouterr().err
@@ -271,15 +274,10 @@ def test_periodic_recovery_and_final_training_epochs_are_loadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG | {"time_steps": 16}))
-
-    def small_model(*args, **kwargs):
-        return MaskablePPO(*args, **(kwargs | {"n_steps": 8, "batch_size": 8, "n_epochs": 2}))
-
-    monkeypatch.setattr(main, "MaskablePPO", small_model)
     monkeypatch.setattr(gui_worker, "CHECKPOINT_INTERVAL", 0)
-    assert gui_worker.run_worker(tmp_path) == 0
-    status = json.loads((tmp_path / "status.json").read_text())
+    with monkeypatch.context() as fresh:
+        fresh.setattr(main, "MaskablePPO", _small_model)
+        status = _run_worker(tmp_path, time_steps=16)
     assert status["ppo_epochs"] == status["ppo_epochs_total"] == 4
     assert status["checkpoint"]["kind"] == "final"
     assert status["checkpoint"]["ppo_epochs_total"] == 4
@@ -292,10 +290,7 @@ def test_periodic_recovery_and_final_training_epochs_are_loadable(
     assert status["placement_history"][-1] == [16, status["best_placed"], 9]
     assert not list((tmp_path / "models").glob("*.tmp"))
 
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG | {"time_steps": 16, "resume": True}))
-    monkeypatch.setattr(main, "MaskablePPO", MaskablePPO)
-    assert gui_worker.run_worker(tmp_path) == 0
-    resumed = json.loads((tmp_path / "status.json").read_text())
+    resumed = _run_worker(tmp_path, time_steps=16, resume=True)
     assert resumed["timesteps"] == resumed["checkpoint"]["timestep"] == 16
     assert resumed["checkpoint"]["total_timesteps"] == 32
     assert resumed["ppo_epochs"] == 4
@@ -331,7 +326,9 @@ def test_failed_recovery_preserves_previous_checkpoint_and_metadata(tmp_path: Pa
     callback.num_timesteps += 1
     callback.last_checkpoint = 0
     callback.save_recovery()
-    assert (tmp_path / "models/recovery.zip").read_bytes() == b"saved"
+    recovery = tmp_path / "models/recovery.zip"
+    assert recovery.read_bytes() == b"saved"
+    assert list(recovery.parent.iterdir()) == [recovery]
     assert callback.status["checkpoint"] == checkpoint
     assert "private" not in callback.status["checkpoint_error"]
     assert "private disk failure" in capsys.readouterr().err

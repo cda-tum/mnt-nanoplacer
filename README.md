@@ -12,60 +12,40 @@
   </picture>
 </p>
 
-NanoPlaceR is an open-source physical-design tool for field-coupled nanocomputing (FCN). It uses masked Proximal Policy Optimization to place logic elements and routes each partial placement with A\* search. It can generate layouts for logic networks of roughly 200 gates while using about 50% less area than the state-of-the-art heuristic approach described in the publications below.
+NanoPlaceR is an open-source placement and routing tool for field-coupled nanocomputing (FCN). It uses masked
+Proximal Policy Optimization (PPO) to choose a tile for each logic element and A\* search to route its inputs.
+The [published experiments](#references) report layouts for networks of roughly 200 gates and an area reduction
+of about 50% compared with the heuristic baseline.
 
 ![Overview of the NanoPlaceR methodology](https://raw.githubusercontent.com/cda-tum/mnt-nanoplacer/main/docs/_static/lbr.png)
 
 ## Installation
 
-NanoPlaceR supports Python 3.11 through 3.14 and requires `mnt.pyfiction` 0.9.x. The CI suite covers both ends of that range.
+NanoPlaceR supports Python 3.11 through 3.14 and requires `mnt.pyfiction` 0.9.x.
 
-### Recommended: install the app with uv
+### Install the app with uv (recommended)
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.5 or newer, then run:
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.5 or newer to install both interfaces
+and launch the [browser interface](#browser-interface). Omit `[gui]` for the command-line interface (CLI) alone.
 
 ```console
 uv tool install --python 3.13 "mnt.nanoplacer[gui]"
 mnt.nanoplacer.gui
 ```
 
-## Installation, browser, and dependency checks
+uv downloads Python 3.13 if needed and manages an isolated environment without manual activation.
+If the commands are missing from your PATH, run `uv tool update-shell` and restart your terminal.
+Update the app with `uv tool upgrade mnt.nanoplacer`.
 
-CI tests the installed wheel on Windows x64 and macOS ARM with Python 3.13. The [macOS check](.github/workflows/ci-macos.yml)
-is advisory while [hosted runners are unreliable](https://github.com/actions/runner-images/issues/15291). Linux jobs
-cover the minimum and maximum supported Python versions. Chromium checks the real interface, and a separate
-job audits freshly resolved runtime dependencies (including transitive dependencies) with `pip-audit` on PRs,
-main, and weekly. Browser failure traces are retained for seven days; these tests use temporary data only.
-
-To run the browser check locally after creating the development environment:
-
-```console
-uv pip install --python .venv pytest-playwright
-uv run --no-project --python .venv python -m playwright install chromium
-uv run --no-project --python .venv python -m pytest tests/browser_smoke.py
-```
-
-The browser test starts a real worker, waits for its first progress update, then stops and exports the run.
-It does not benchmark placement quality or require a successful layout.
-
-This installs both the CLI and browser interface in an isolated environment, without manual activation. uv can download
-Python if it is missing; selecting Python 3.13 avoids unsupported interpreter versions. If the commands are not on your
-PATH, run `uv tool update-shell` and restart your terminal. Update with `uv tool upgrade mnt.nanoplacer`.
-For a CLI-only installation, omit `[gui]`.
-
-To try the GUI without a persistent tool installation:
+To try the GUI without installing the tool permanently, use `uvx`. It caches dependencies after the first run.
 
 ```console
 uvx --python 3.13 --from "mnt.nanoplacer[gui]" mnt.nanoplacer.gui
 ```
 
-The first run downloads dependencies; later runs reuse uv's cache. Experiments remain in `nanoplacer-runs/` in your working
-directory, outside the tool environment. Stop the server with Ctrl+C. uv manages installation, not the training algorithm.
+### Install the Python library
 
-### Python library or pip installation
-
-For the Python API, use a project environment: `uv tool install` intentionally does not expose its libraries to other
-Python interpreters.
+To import NanoPlaceR from Python, install it in your project environment. The isolated tool exposes only its commands.
 
 ```console
 uv venv --python 3.13
@@ -73,7 +53,7 @@ uv pip install --python .venv mnt.nanoplacer
 uv run --no-project --python .venv python -c "from mnt.nanoplacer import create_layout"
 ```
 
-Standard pip installations remain supported:
+You can also use pip with a virtual environment.
 
 ```console
 python -m venv .venv
@@ -81,11 +61,21 @@ source .venv/bin/activate
 python -m pip install mnt.nanoplacer
 ```
 
-For fish, activate with `source .venv/bin/activate.fish`; for Windows PowerShell, use `.venv\Scripts\Activate.ps1`.
+For fish, activate with `source .venv/bin/activate.fish`. For Windows PowerShell, use `.venv\Scripts\Activate.ps1`.
+To include the GUI, run `python -m pip install "mnt.nanoplacer[gui]"`.
 
 ## Usage
 
-Use NanoPlaceR from Python:
+To place the `trindade16/mux21` circuit on its reported 4 × 3 grid, run the CLI with `--minimal-layout-dimension`.
+
+```console
+mnt.nanoplacer --help
+mnt.nanoplacer --benchmark trindade16 --function mux21 \
+  --clocking-scheme 2DDWave --technology Gate-level \
+  --minimal-layout-dimension --seed 42 --verbose 1
+```
+
+This Python example trains a fresh agent on a custom 3 × 4 grid and exports the first verified layout as QCA.
 
 ```python
 from mnt.nanoplacer import create_layout
@@ -98,7 +88,7 @@ create_layout(
     minimal_layout_dimension=False,
     layout_width=3,
     layout_height=4,
-    time_steps=None,  # Automatic network-size budget; set an integer to override.
+    time_steps=None,
     reset_model=True,
     verbose=1,
     optimize=True,
@@ -107,70 +97,125 @@ create_layout(
 )
 ```
 
-Or use the command-line interface:
+| Setting | CLI default | Python default |
+| --- | --- | --- |
+| Grid | 3 × 4. Pass `--minimal-layout-dimension` for the reported grid. | Reported grid. Set `minimal_layout_dimension=False` for a custom grid. |
+| Training | Resume a matching model if available. Pass `--reset-model` to start fresh. | Start fresh. Set `reset_model=False` to resume if available. |
+| Post-layout optimization | Off. Enable with `--optimize`. | On. Disable with `optimize=False`. |
 
-```console
-mnt.nanoplacer --help
-mnt.nanoplacer --benchmark trindade16 --function mux21 \
-  --clocking-scheme 2DDWave --technology Gate-level \
-  --minimal-layout-dimension --seed 42 --verbose 1
-```
+Choose a custom grid if the circuit and clocking scheme have no reported dimensions. On the CLI, set
+`--layout-width` and `--layout-height`. NanoPlaceR rejects circuits with constant-driven gates or outputs,
+including `ISCAS85/c2670`, before training.
 
-Runs store generated layouts in `layouts/` and trained agents in `models/`. By default, the CLI resumes a matching saved model when one exists. Pass `--reset-model` to train from scratch.
+Supported clocking schemes are `2DDWave`, `USE`, `RES` and `ESR`. Only `2DDWave` supports post-layout
+optimization. SiDB always uses `2DDWave` during training.
 
-Use `--technology SiDB` to save a verified result as a hexagonal gate layout (`.dot`), a Bestagon cell drawing (`.svg`) and a SiQAD design (`.sqd`). The drawing omits empty lattice sites. Equivalence is checked on the gate layout. The SiQAD file provides the geometry without input or output labels for simulation. Repeated runs in the same directory use numbered filenames such as `mux21_2_ROW_sidb.dot` to keep each result together. If the cell library cannot map a placement, the gate layout remains available and the log explains why.
+### Training budget and stopping
 
-The GUI shows training statistics directly. NanoPlaceR also writes scalar metrics to `tensorboard/`. To view them in the TensorBoard dashboard, run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
+All interfaces default to 1,000 timesteps per placement node, with a minimum of 10,000 and a cap of 10 million.
+The count includes inputs, outputs and fanout nodes after substitution. For example, `trindade16/mux21` has 9 nodes
+(10,000 steps) and `fontes18/parity` has 150 (150,000 steps). Both the automatic budget and the reported grid
+are starting points. A run can finish without finding a solution. PPO may exceed the budget to finish a rollout.
 
-An explicit timestep budget must be a positive integer. Invalid budgets and seeds are rejected before creating output folders or changing a checkpoint; `time_steps=None` keeps the automatic budget.
+Override the budget with a positive integer via `--time-steps` or `time_steps` (default `None`). Seeds must be
+integers from 0 through 4,294,967,295. The CLI and Python API validate both settings before creating folders
+or changing checkpoints.
 
-Pass `--stop-on-solution` (or `stop_on_solution=True` in Python) to stop after the first equivalent layout and save the checkpoint. Otherwise training continues, retaining equivalent solutions that improve area, then wire count, then crossing count. Complete candidates are checked for equivalence before they can replace solution exports. Both strong and weak equivalence count as verified; weak equivalence permits different timing. This does not change the agent's reward function.
+NanoPlaceR verifies complete gate layouts against the circuit. Strong equivalence requires matching logic and
+throughput. Weak equivalence means the logic matches but throughput differs. Both count as verified.
+
+Use `--stop-on-solution` or `stop_on_solution=True` to stop and save a checkpoint at the first verified solution.
+Otherwise, training continues and NanoPlaceR keeps the verified layout with the smallest area, breaking ties by
+wire count and then crossing count. This ranking is independent of the PPO reward.
+
+### Layouts and training files
+
+Runs save layouts in `layouts/`, agents in `models/` and scalar metrics in `tensorboard/`. To view the metrics,
+run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
+
+| Technology | Files for a verified solution |
+| --- | --- |
+| `Gate-level` | Gate layout in FGL v2 (`.fgl`) |
+| `QCA` | QCA cell drawing (`.svg`) |
+| `SiDB` | Hexagonal gate layout (`.dot`), Bestagon cell drawing (`.svg`) and SiQAD design (`.sqd`) |
+
+With `--technology SiDB`, NanoPlaceR verifies the gate layout before converting it to a hexagonal grid.
+The SVG omits empty lattice sites. The SiQAD file contains the geometry without input or output labels for
+simulation. If cell mapping fails, NanoPlaceR logs the reason and keeps the gate layout. Repeated SiDB runs
+in one directory use numbered filenames such as `mux21_2_ROW_sidb.dot` to keep each set together.
+
+The GUI also saves `layout.fgl` for verified solutions in every technology. To read FGL v2 files,
+use fiction 0.9.0 or newer with support for the layout's topology and clocking scheme.
 
 ## Browser interface
 
-The recommended uv installation above includes the GUI. If using a pip-managed project environment instead,
-install the optional GUI and launch it locally:
+Run `mnt.nanoplacer.gui` to open the local interface at `http://127.0.0.1:5056`. The server binds to loopback
+for use on one workstation. Use `--port 5057` to change the port, `--no-browser` to suppress automatic opening
+or `--runs-dir PATH` to choose a storage directory. Press Ctrl+C to stop the server.
 
-```console
-python -m pip install "mnt.nanoplacer[gui]"
-mnt.nanoplacer.gui
-```
+1. Choose a bundled circuit, technology and clocking scheme. Clear **Use reported minimum** to enter a custom grid
+   up to 128 × 128 tiles. The GUI requires at least one tile per placement node. Routing usually needs extra space.
+2. To override the [default budget](#training-budget-and-stopping), clear **Automatic timestep budget** and
+   enter a value from 1 to 10 million steps.
+3. In **Advanced settings**, choose a seed, enable early stopping, adjust optimization or resume a model.
+   Choose up to ten consecutive seeds for a series. Each seed gets a fresh agent and its own budget.
+4. Select **Start experiment** or **Start seed series**. Each GUI instance runs one training worker at a time.
 
-The interface opens at `http://127.0.0.1:5056`. Use `--port 5057` to choose another port, `--no-browser` to suppress automatic opening, or `--runs-dir PATH` to choose where experiments are saved.
+Circuit sizing runs separately with a 10-second timeout and caches successful results so progress and stop
+controls stay responsive. Stopping cancels the active run and queued seeds, even while you view a saved run.
+The GUI requests a final checkpoint. If a native operation blocks the save, the GUI terminates the worker
+after a short grace period.
 
-Choose a circuit, technology and clocking scheme, then select **Start experiment**. Clear **Use reported minimum** to enter a custom grid. Open **Advanced settings** to change the seed, run a seed series, stop at the first verified solution, adjust optimization or resume a model.
+### Inspect results
 
-The canvas shows the best placement and its clock phases. It distinguishes complete candidates from verified solutions. SiDB uses 2DDWave during training and converts its output to a hexagonal layout. Optimization is available for 2DDWave only. Predefined minimum dimensions are experimental targets, not a guarantee that every seed or budget will find a solution.
+The canvas shows the best placement and its clock phases, distinguishing complete candidates from verified
+solutions. Replay stores up to 128 sampled improvements. Use the slider or **Play** to inspect saved frames.
+**Live** returns to the current best even after recording fills up. For a finished run, choose **Latest**.
+Expand the canvas or download a lossless PNG of the whole layout at any zoom level.
 
-The GUI, Python API, and CLI default to 1,000 timesteps per placement node, with a 10,000-step minimum and a 10-million-step cap. The count includes inputs, outputs, and fanout nodes after substitution: `mux21` has 9 nodes (10,000 steps), while `fontes18/parity` has 150 (150,000 steps). This is a size-based starting heuristic, not a measured minimum or a guarantee of success. Uncheck **Automatic timestep budget** in the GUI, pass `time_steps` in Python, or use `--time-steps` on the CLI to set your own budget. Saved runs retain their exact resolved budget. The GUI rejects grids with fewer tiles than placement nodes; additional space is usually needed for routing.
+- **Layout statistics** follows the verified layout on screen, including during replay. It shows gates, ports,
+  wires, fanouts, crossings and design-rule checks. The critical path counts gates, wires and terminals along
+  the longest output path. Cycles per result measures throughput. Timing can be unavailable if design rules fail.
+- **Training statistics** plots a rolling mean return over up to 100 completed episodes against timesteps in
+  this run. It shows placement progress, dimensions before and after optimization, wires, crossings and verified
+  episodes. These success counts come from training and cannot establish performance on independent tests.
+- **Reported target reproduced** requires a verified layout at the exact reported width and height **before**
+  optimization. NanoPlaceR saves it as `*_reported_target.fgl`. A smaller layout optimized from another grid
+  does not establish this result. Older runs without this evidence show an unknown result.
 
-GUI circuit sizing runs in a separate process with a 10-second timeout and caches successful results, keeping status and Stop controls responsive even while a large circuit is being parsed. Circuits with constant-driven gates or outputs (including `ISCAS85/c2670`) are currently unsupported and are rejected before training starts, rather than failing partway through placement.
+The GUI counts PPO epochs for this run and the checkpoint's lifetime. Each epoch can include multiple optimizer
+steps. Check the first solution's timestep and epoch count to see whether a fresh agent found it before training.
 
-Training runs in a separate process, one run at a time per GUI instance. Select up to ten consecutive seeds to test the same dimensions with independent fresh agents. The timestep budget applies to each seed, and seeds run sequentially. Stop cancels the active run and the remaining queue, requesting a graceful checkpoint save; if a native operation prevents that, the worker is terminated after a short grace period. A finished training budget without a solution is reported honestly as such. PPO may finish its current rollout beyond the requested timestep budget.
+### Compare and resume experiments
 
-Open **History** to inspect saved runs, repeat their settings or compare results while training continues. The Stop button always controls the active experiment. History survives a server restart. Interrupted runs stay stopped until you resume them.
+**History** lets you inspect and compare runs during training. By default, each run has a folder under
+`nanoplacer-runs/` in your working directory. Settings, resolved budget, manifest, log, previews, layouts and
+checkpoints persist across server restarts. Older runs can only show the metrics and replay frames they recorded.
 
-Below the canvas, **Training statistics** plots the mean return of up to the latest 100 completed episodes against timesteps in the current run. Check dimensions before and after optimization, wires, crossings and verified episode counts alongside the reward curve.
+**Compare experiments** shows requested and actual timesteps, layout quality and timing. The matching filter
+uses circuit, clocking, technology, grid, budget, optimization, stopping rule and fresh or resumed training.
+Summaries also separate different circuit hashes, software versions and source checkpoints.
+Only the first completed fresh run per seed counts toward verification rates. Repeats, resumes, failures,
+cancellations and unfinished runs appear separately.
 
-Comparison can be restricted to matching circuit, clocking, technology, grid, budget, optimization, stopping, and fresh/resumed settings. Recorded circuit hashes, software versions, and source checkpoints keep different experiment conditions separate. The table shows requested and actual timesteps. Seed summaries count distinct seeds from completed fresh runs; repeated seeds, resumed runs, failures, cancellations, and unfinished runs are identified separately rather than pooled into an apparent success rate.
+After the worker finishes, open **Downloads and log** for layouts, models, a sampled reward CSV, metadata JSON
+or an experiment ZIP. The JSON includes `status.layout_analysis` and a manifest with Python and package versions,
+the circuit hash and, for resumed runs, the source checkpoint identity and hash. A seed and manifest help reproduce
+an experiment, but results can vary across hardware and software versions.
 
-For new runs, **Reported target reproduced** requires a verified layout on the exact reported width and height **before** post-layout optimization. The unoptimized proof is saved as `*_reported_target.fgl`; a smaller optimized layout obtained from a different starting grid does not establish this result. Older runs without this evidence are marked unknown. Learning statistics also show best placement progress and PPO training epochs, both for this run and over the checkpoint's lifetime. These epochs are not individual optimizer steps. A fresh agent can find a solution before any PPO training has occurred; the first-solution timestep and epoch count make that distinction visible. Episode success is measured during training, not on an independent evaluation set.
+When training is idle, select **Repeat settings** for a fresh run or **Continue this run** to copy the selected
+checkpoint into a new run. Set the additional timestep budget and select **Resume** for that circuit.
+The original files stay unchanged. **Resume saved model** without a selected source uses the latest compatible
+checkpoint. The circuit, technology, clocking scheme and grid must match. Changes to the circuit hash or software
+versions trigger warnings. Keep only trusted model files in local run folders.
 
-Replay shows up to 128 sampled best-placement improvements, not every action or episode. Its immutable milestones can be inspected with a slider or played back; Live always returns to the latest best layout, even after recording reaches its limit. Expand the canvas for inspection or export a lossless PNG of the full layout, independent of the current pan and zoom.
+The GUI replaces `models/recovery.zip` atomically about every 60 seconds, subject to delays during native operations.
+It saves a final checkpoint on completion or graceful cancellation and shows save status and errors. Failed saves
+leave the previous checkpoint intact. Interrupted runs stay stopped until you resume them in a new episode.
 
-**Layout statistics** follows the verified layout on screen, including during replay. It reports gate counts, ports, wires, fanouts, crossings and design-rule checks. The critical path counts gates, wires and terminals along the longest output path. Cycles per result measures throughput. Compare these timing values across seeds in **Compare experiments** or read `status.layout_analysis` in the metadata JSON.
+## Development
 
-Each run has its own folder under `nanoplacer-runs/`, with configuration, a reproducibility manifest, log, previews, generated layouts and a saved agent. The manifest records the Python/package versions, circuit hash, and source checkpoint identity and hash when resuming. Once the worker finishes saving, open **Downloads and log** for individual layouts and models, a sampled reward CSV, metadata or the experiment ZIP. A seed and manifest help reproduce experiments, but do not guarantee identical results across different software versions or hardware.
-
-**Continue this run** copies a checkpoint from the selected experiment into a new run. Set the additional timestep budget and select **Resume** for that circuit. The original files stay unchanged. The general resume option still selects the latest compatible agent when no source run is specified. Circuit, technology, clocking scheme and grid size must match; changed circuit hashes or software versions produce a warning. Multi-seed experiments always start fresh. Only checkpoints in local run folders are accepted; never add untrusted model files to them.
-
-During GUI training, one `models/recovery.zip` is atomically replaced approximately every 60 seconds, and a final checkpoint is saved on normal completion or graceful cancellation. A failed or interrupted save leaves the previous checkpoint intact. Long native operations can delay recovery saves, and resumption starts a new episode rather than replaying an interrupted rollout exactly. Checkpoint status and save failures are shown in the interface. Gate-level FGL output is also kept for verified solutions alongside the selected technology's usual output. NanoPlaceR writes FGL v2. Reading these layouts requires fiction 0.9.0 or newer and support for the layout’s topology and clocking scheme. Old run folders remain readable, but metrics or replay frames not recorded by earlier versions are unavailable.
-
-This is a **local workstation interface**, bound to loopback, not a multi-user hosted service. It supports bundled benchmarks, grids up to 128 × 128, and budgets up to 10 million timesteps. The Python API and original CLI remain available without the GUI dependency.
-
-## Repository structure
-
-For development, clone this repository and run:
+From a clone of this repository, create an editable installation, run the tests and launch the GUI.
 
 ```console
 uv venv --python 3.13
@@ -179,44 +224,74 @@ uv run --no-project --python .venv python -m pytest
 uv run --no-project --python .venv mnt.nanoplacer.gui
 ```
 
-Alternatively, activate a virtual environment, install with `python -m pip install -e ".[gui,test]"`, and run
-`python -m pytest`. Editable installs share the `mnt` namespace with pyfiction, without modifying its installed files.
-CI builds with uv and the existing setuptools backend, tests wheel installs with uv and source installs with pip,
-and checks both `uv tool install` and `uvx`. Publishing is unchanged.
+With pip, activate a virtual environment, run `python -m pip install -e ".[gui,test]"` and then `python -m pytest`.
+Editable installs share the `mnt` namespace with pyfiction without modifying its files.
 
 ```text
 src/mnt/nanoplacer/
-├── benchmarks/                  Verilog benchmark circuits
-├── main.py                      Python and command-line entry point
+├── benchmarks/                   Verilog benchmark circuits
+├── main.py                       Python and command-line entry points
+├── gui.py                        Local server and experiment management
+├── gui_worker.py                 Training worker and layout analysis
 └── placement_envs/
-    ├── nano_placement_env.py    Gymnasium placement environment
+    ├── nano_placement_env.py     Gymnasium placement environment
     └── utils/
-        ├── layout_dimensions.py Predefined minimal dimensions
-        └── placement_utils.py   Network and action helpers
-tests/                           Unit and integration tests
+        ├── layout_dimensions.py  Reported grid dimensions
+        └── placement_utils.py    Network and action helpers
+tests/                            Unit and integration tests
 ```
 
-## Search-performance experiments
-
-NanoPlaceR places a gate only after finding routes to all of its inputs. Output masks also retain reachable border positions when their source lies on row or column zero. These correctness fixes can change search trajectories compared with older versions.
-
-The environment reuses the current action-mask count when starting a routing attempt, avoiding a second feasibility scan of the same placement. Masks are still recalculated for every policy request; routing paths are not cached across layout changes. Mask-count reuse does not alter rewards, observations, or routing order.
-
-To try routing the other input first when a two-input route is blocked, pass `routing_fallback=True` to `create_layout`, or `--routing-fallback` to the CLI. This is an **opt-in experiment**, not a guarantee of smaller layouts: the extra routing attempts can also cost time. Its checkpoints and TensorBoard logs are separate from normal runs. The browser interface keeps the default routing behavior.
-
-The repository includes a paired benchmark using the usual PPO settings:
+Run the Chromium smoke test in the development environment with Playwright.
 
 ```console
-python scripts/benchmark_search.py --baseline-ref HEAD --trace-steps 0 --routing-fallback \
+uv pip install --python .venv pytest-playwright
+uv run --no-project --python .venv python -m playwright install chromium
+uv run --no-project --python .venv python -m pytest tests/browser_smoke.py
+```
+
+The test uses temporary data, starts a worker, waits for progress, stops training and exports the run.
+It requires no successful layout. CI retains failure traces for seven days.
+
+CI builds with uv and setuptools. Linux jobs test a pip source installation on Python 3.11, a uv wheel
+installation on 3.14, `uv tool install` and `uvx`. Windows x64 and macOS Arm jobs check the wheel on Python 3.13.
+The [macOS check](.github/workflows/ci-macos.yml) is advisory due to
+[hosted runner capacity](https://github.com/actions/runner-images/issues/15291). On pull requests, pushes to
+`main` and weekly, [integration checks](.github/workflows/checks.yml) run the browser test and audit freshly
+resolved runtime dependencies, including transitive dependencies, with `pip-audit`.
+
+### Search-performance experiments
+
+The environment places a gate only after finding routes to all inputs. For 2DDWave, the output mask includes
+reachable border positions even when the source lies on row or column zero. Each policy request recomputes
+the action mask. The first routing attempt can reuse its count of allowed positions to avoid scanning the same
+placement twice. This preserves rewards, observations and routing order. Paths are recomputed as the layout changes.
+
+When the first input route blocks the second, `routing_fallback=True` in Python or `--routing-fallback` on the CLI
+retries the inputs in reverse order. Extra attempts can cost time and may yield no improvement. This experiment
+uses separate checkpoints and TensorBoard logs. The GUI uses the default routing order.
+
+To compare default routing with the fallback, run the paired benchmark on an idle machine. Use a new output
+directory and a trusted local Git revision compatible with the installed pyfiction API. The script runs the
+baseline revision's environment with utilities from the current checkout.
+
+```console
+uv run --no-project --python .venv python scripts/benchmark_search.py \
+  --baseline-ref HEAD --trace-steps 0 --routing-fallback \
   --circuits trindade16/mux21 fontes18/cm82a_5 \
   --seeds 42 43 44 --seconds 30 --output /tmp/nanoplacer-benchmark
 ```
 
-It compares fresh, single-CPU-thread runs at equal wall-clock budgets. Results include dependency versions, source identity, throughput, verified layout quality, and actual deadline overruns. Run it on an otherwise idle machine. The baseline must be a trusted local Git revision; the comparison loads its environment implementation using the current checkout's utilities. Choose a revision compatible with the installed pyfiction API. The example compares the default routing order with the optional fallback. Use `--trace-steps 0` for comparisons where search behavior intentionally differs. For behavior-preserving changes, omit both routing and trace flags to compare masked-action trajectories. The comparison ignores version-specific diagnostics and checks observations, rewards, termination, and layouts.
+Each pair uses fresh agents, the usual PPO settings, one CPU thread and equal wall-clock budgets. Timing includes
+PPO updates and excludes setup. `results.json` records source identity, dependency versions, steps per second,
+verified layout quality and deadline overruns.
+
+Use `--trace-steps 0` when search behavior intentionally differs. For changes expected to preserve behavior, omit
+both `--routing-fallback` and `--trace-steps`. The script feeds both environments identical masked actions and checks
+masks, observations, rewards, termination and layout state, ignoring version-specific diagnostics.
 
 ## References
 
-If you use NanoPlaceR in your work, please cite the following publications:
+If you use NanoPlaceR in your work, please cite both publications.
 
 - [Late Breaking Results From Hybrid Design Automation for Field-coupled Nanotechnologies (DAC 2023)](https://www.cda.cit.tum.de/files/eda/2023_dac_late_breaking_results_from_hybrid_design_automation_for_field_coupled_nanotechnologies.pdf)
 - [Thinking Outside the Clock: Physical Design for Field-coupled Nanocomputing with Deep Reinforcement Learning (ISQED 2024)](https://www.cda.cit.tum.de/files/eda/2024_isqed_thinking_outside_the_clock_physical_design_for_field-coupled_nanocomputing_with_deep_reinforcement_learning.pdf)

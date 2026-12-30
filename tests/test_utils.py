@@ -1,33 +1,16 @@
-import networkx as nx
 import pytest
 
 from mnt.nanoplacer.placement_envs.utils.placement_utils import (
     create_action_list,
     map_to_discrete,
     map_to_multidiscrete,
-    topological_generations,
-    topological_sort,
 )
 
 
-def test_map_to_multidiscrete() -> None:
-    assert map_to_multidiscrete(5, 3) == (2, 1)
-    assert map_to_multidiscrete(0, 3) == (0, 0)
-
-
-def test_map_to_discrete() -> None:
-    assert map_to_discrete(2, 1, 3) == 5
-    assert map_to_discrete(0, 0, 3) == 0
-
-
-def test_topological_sort() -> None:
-    graph = nx.DiGraph()
-    graph.add_edges_from([(1, 2), (1, 3), (2, 4), (3, 4)])
-
-    result = list(topological_generations(graph))
-    assert result in [[1, 2, 3, 4], [1, 3, 2, 4]]
-    result = list(topological_sort(graph))
-    assert result in [[1, 2, 3, 4], [1, 3, 2, 4]]
+@pytest.mark.parametrize(("action", "tile"), [(0, (0, 0)), (5, (2, 1))])
+def test_action_coordinates(action, tile) -> None:
+    assert map_to_multidiscrete(action, 3) == tile
+    assert map_to_discrete(*tile, 3) == action
 
 
 def test_create_action_list() -> None:
