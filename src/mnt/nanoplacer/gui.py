@@ -16,6 +16,7 @@ import threading
 import uuid
 import webbrowser
 import zipfile
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -33,7 +34,7 @@ except ImportError as exc:
     msg = 'Install the browser interface with: python -m pip install "mnt.nanoplacer[gui]"'
     raise SystemExit(msg) from exc
 
-from mnt.nanoplacer.gui_worker import circuit_size
+from mnt.nanoplacer.gui_worker import MAX_REPLAY_FRAMES, circuit_size
 from mnt.nanoplacer.placement_envs.utils import layout_dimensions
 from mnt.nanoplacer.placement_envs.utils.placement_utils import (
     MAX_TIMESTEPS,
@@ -166,7 +167,7 @@ def _layout_incomplete(run_dir: Path) -> bool:
 def _preview(run_dir: Path, state: dict[str, Any], frame: int | None = None) -> dict[str, Any]:
     # The worker may stop after writing a preview or replay frame, before publishing its status.
     if frame is not None:
-        count = state.get("replay_count", 128)  # Legacy recordings may lack a count.
+        count = state.get("replay_count", MAX_REPLAY_FRAMES)  # Legacy recordings may lack a count.
         replay = run_dir / "replay"
         if replay.is_symlink() or not isinstance(count, int) or frame >= count:
             return {}
@@ -217,6 +218,7 @@ class Runs:
         self.benchmarks = benchmarks
         self.pending: list[Path] = []
         self.batch_id: str | None = None
+        self.batch_dirs: list[Path] = []
         self.batch_stop = threading.Event()
 
     def run_directory(self, run_id: str) -> Path:
@@ -224,6 +226,10 @@ class Runs:
         if not _valid_id(run_id) or path.is_symlink() or not path.is_dir():
             msg = "Run not found."
             raise NotFound(msg)
+        self._run_config(path)
+        return path
+
+    def _run_config(self, path: Path) -> dict[str, Any]:
         try:
             data = _read_json(path / "config.json")
             if not {*MODEL_KEYS, "time_steps", "seed"} <= data.keys():
@@ -237,41 +243,40 @@ class Runs:
         except BadRequest as exc:
             msg = "Run configuration is invalid."
             raise NotFound(msg) from exc
-        return path
+        return data
 
     def active(self, run_dir: Path) -> bool:
         return run_dir == self.current and self.process is not None and self.process.poll() is None
 
-    def saved_model(self, config: dict[str, Any] | None = None) -> Path | None:
+    def _models(self, config: dict[str, Any] | None = None) -> Iterator[Path]:
+        """Yield compatible saved models, excluding live, temporary and invalid checkpoints."""
         source = config.get("resume_run_id") if config else None
-        if source is not None:
+        run_ids = (source,) if source is not None else (folder.name for folder in self.directory.iterdir())
+        for run_id in run_ids:
+            folder = self.directory / run_id
+            models = folder / "models"
             try:
-                folders = [self.run_directory(source)]
-            except NotFound:
-                return None
-        else:
-            folders = self.directory.iterdir()
-        models = []
-        for path in (model for folder in folders for model in (folder / "models").glob("*.zip")):
-            if (
-                path.is_symlink()
-                or path.parent.is_symlink()
-                or path.parents[1].is_symlink()
-                or not path.is_file()
-                or not _valid_id(path.parents[1].name)
-                or ".tmp." in path.name
-                or (path.parents[1] == self.current and self.process is not None and self.process.poll() is None)
-                or not zipfile.is_zipfile(path)
-            ):
+                # A partial run may have no models yet. Avoid loading its configuration on every poll.
+                if not _valid_id(run_id) or folder.is_symlink() or self.active(folder):
+                    continue
+                if models.is_symlink() or not models.is_dir():
+                    continue
+                previous = self._run_config(folder)
+                if config is not None and any(previous.get(key) != config[key] for key in MODEL_KEYS):
+                    continue
+                for path in models.glob("*.zip"):
+                    if (
+                        ".tmp." not in path.name
+                        and not path.is_symlink()
+                        and path.is_file()
+                        and zipfile.is_zipfile(path)
+                    ):
+                        yield path
+            except (NotFound, OSError):
                 continue
-            try:
-                self.run_directory(path.parents[1].name)
-            except NotFound:
-                continue
-            previous = _read_json(path.parents[1] / "config.json")
-            if config is None or all(previous.get(key) == config[key] for key in MODEL_KEYS):
-                models.append(path)
-        return max(models, key=lambda path: path.stat().st_mtime, default=None)
+
+    def saved_model(self, config: dict[str, Any] | None = None) -> Path | None:
+        return max(self._models(config), key=lambda path: path.stat().st_mtime, default=None)
 
     def state(self, run_dir: Path, *, include_log: bool = True) -> dict[str, Any]:
         # Sample the process first so an exit can never pair a stale status with final files.
@@ -314,7 +319,10 @@ class Runs:
             id=run_dir.name,
             config=config,
             manifest=_read_json(run_dir / "manifest.json"),
-            checkpoint_available=not alive and self.saved_model({**config, "resume_run_id": run_dir.name}) is not None,
+            checkpoint_available=any(
+                path.parent.name == "models" and path.suffix == ".zip" and zipfile.is_zipfile(path)
+                for path in artifacts
+            ),
             files=[
                 {"name": path.name, "size": size, "url": f"/api/files/{run_dir.name}/{path.name}"}
                 for path in artifacts
@@ -331,9 +339,9 @@ class Runs:
                     state["log"] = stream.read().decode("utf-8", errors="replace")
         return state
 
-    def history(self) -> list[dict[str, Any]]:
+    def history(self, folders: Iterable[Path] | None = None) -> list[dict[str, Any]]:
         history = []
-        for path in self.directory.iterdir():
+        for path in self.directory.iterdir() if folders is None else folders:
             try:
                 history.append(self.state(self.run_directory(path.name), include_log=False))
             except (NotFound, OSError):
@@ -345,7 +353,7 @@ class Runs:
             return None
         members = [
             run
-            for run in (history if history is not None else self.history())
+            for run in (history if history is not None else self.history(self.batch_dirs))
             if run["manifest"].get("batch_id") == self.batch_id
         ]
         finished = sum(run["status"] in FINISHED for run in members)
@@ -361,7 +369,7 @@ class Runs:
     def snapshot(self) -> dict[str, Any]:
         result = {
             "run": self.state(self.current) if self.current else None,
-            "can_resume": self.saved_model() is not None,
+            "can_resume": any(self._models()),
         }
         if self.batch_id:
             result["batch"] = self.batch()
@@ -381,6 +389,7 @@ class Runs:
         self.batch_stop = threading.Event()
         count = config["seed_count"]
         self.batch_id = uuid.uuid4().hex if count > 1 else None
+        self.batch_dirs = []
         circuit = Path(__file__).parent / "benchmarks" / config["benchmark"] / f"{config['function']}.v"
         manifest = {
             "python": platform.python_version(),
@@ -405,6 +414,9 @@ class Runs:
                 )
                 _write_json(run_dir / "status.json", {"status": "queued"})
                 self.pending.append(run_dir)
+                # Poll only the current series. Older runs can contain many large reward traces.
+                if self.batch_id:
+                    self.batch_dirs.append(run_dir)
             run_dir = self.pending.pop(0)
             if model is not None:
                 (run_dir / "models").mkdir()
@@ -720,8 +732,10 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
             run_id = request.args.get("run_id")
             run_dir = runs.run_directory(run_id) if run_id is not None else runs.current
             frame = request.args.get("frame")
-            if frame is not None and (not frame.isdecimal() or len(frame) > 3 or not 0 <= int(frame) < 128):
-                return jsonify(error="Select a recorded replay frame between 0 and 127."), 400
+            if frame is not None and (
+                not frame.isdecimal() or len(frame) > len(str(MAX_REPLAY_FRAMES)) or int(frame) >= MAX_REPLAY_FRAMES
+            ):
+                return jsonify(error=f"Select a recorded replay frame between 0 and {MAX_REPLAY_FRAMES - 1}."), 400
             if run_dir is None:
                 data = {}
             else:

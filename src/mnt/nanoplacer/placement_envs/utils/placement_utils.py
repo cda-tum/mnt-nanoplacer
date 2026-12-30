@@ -23,37 +23,18 @@ def placement_node_count(benchmark: str, function: str) -> int:
 
 
 def map_to_multidiscrete(action: int, layout_width: int) -> tuple[int, int]:
-    """Map a discrete action to the corresponding coordinate on a Cartesian grid.
-
-    :param action:         Discrete action used by the RL agent
-    :param layout_width    Width of the layout
-
-    :return:               Coordinate on Cartesian grid
-    """
+    """Convert a row-major action index to a Cartesian (x, y) tile."""
     y, x = divmod(action, layout_width)
     return x, y
 
 
 def map_to_discrete(x: int, y: int, layout_width: int) -> int:
-    """Inverse function of 'map_to_multidiscrete'.
-    Takes the coordinate on a Cartesian grid and maps it to a single discrete number.
-
-    :param x:               X-coordinate
-    :param y:               Y-coordinate
-    :param layout_width:    Width of the layout
-
-    :return:                Discrete representation of the coordinate
-    """
+    """Return the row-major action index for a Cartesian tile."""
     return x + y * layout_width
 
 
 def topological_generations(dg: nx.DiGraph) -> Iterator[int]:
-    """Create a topological ordering of a network in a depth-first way and yields each node.
-
-    :param dg:         Logic network (graph)
-
-    :return:           Current node from the network
-    """
+    """Yield ready nodes, prioritizing children whose last input just became available."""
     indegree_map = {v: d for v, d in dg.in_degree() if d > 0}
     zero_indegree = deque(v for v, d in dg.in_degree() if d == 0)
 
@@ -69,28 +50,18 @@ def topological_generations(dg: nx.DiGraph) -> Iterator[int]:
 
 
 def topological_sort(dg: nx.DiGraph) -> Iterator[int]:
-    """Create a topological ordering of a network in a depth-first way and yields each node.
-
-    :param dg:         Logic network
-
-    :return:           Current node
-    """
-
+    """Yield the network in placement order."""
     yield from topological_generations(dg)
 
 
 def create_action_list(
     benchmark: str, function: str
 ) -> tuple[networks.technology_network, dict[int, str], list[int], nx.DiGraph, list[str], list[str]]:
-    """Create a topological ordering of the network and a mapping of node to gate type.
+    """Build the placement graph after fanout substitution.
 
-    :param benchmark:    Benchmark set
-    :param function:     Function in the benchmark set
-
-    :return:    network:           Network of the logic function
-    :return:    node_to_action:    Dictionary mapping node to gate type
-    :return:    actions:           Topological sort of the network nodes
-    :return:    dg:                Digraph representation of the logic network
+    Return the network, node-to-gate mapping, placement order, directed graph,
+    input names and output names. Each primary output gets a separate placement
+    node after its driver, even when multiple outputs share the same driver.
     """
     dir_path = Path(__file__).parents[2].resolve()
     path = dir_path / "benchmarks" / benchmark / f"{function}.v"

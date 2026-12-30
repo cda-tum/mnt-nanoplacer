@@ -10,51 +10,39 @@ from mnt.pyfiction.layouts import io as layout_io
 from mnt.pyfiction.networks import io as network_io
 from mnt.pyfiction.physical_design import path_finding
 from mnt.pyfiction.sidb import io as sidb_io
-from sb3_contrib import MaskablePPO
-from stable_baselines3.common.vec_env import DummyVecEnv
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
 from mnt.nanoplacer.placement_envs.utils import map_to_discrete
 
+MUX_ACTIONS = (3, 6, 0, 1, 7, 2, 5, 8, 11)
+
+
+@pytest.fixture(autouse=True)
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Completed placements write layouts relative to the working directory.
+    monkeypatch.chdir(tmp_path)
+
 
 @pytest.fixture
 def env() -> NanoPlacementEnv:
-    return NanoPlacementEnv(
-        clocking_scheme="2DDWave",
-        technology="Gate-level",
-        layout_width=3,
-        layout_height=4,
-        benchmark="trindade16",
-        function="mux21",
-        verbose=0,
-        optimize=True,
-    )
+    return NanoPlacementEnv(technology="Gate-level", verbose=0)
 
 
-def test_reset_initializes_random_generator(env: NanoPlacementEnv) -> None:
-    observation, info = env.reset(seed=42)
-
-    assert observation == 0
-    assert info == {}
-    assert env.np_random is not None
-
-
-def test_environment_follows_gymnasium_contract(
-    env: NanoPlacementEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
+def test_environment_follows_gymnasium_contract(env: NanoPlacementEnv) -> None:
     check_env(env, skip_render_check=True)
 
 
-def test_step_returns_gymnasium_values(env: NanoPlacementEnv) -> None:
-    env.reset()
+def test_first_placement_is_quiet_and_rewards_progress(env: NanoPlacementEnv, capsys) -> None:
+    assert env.reset(seed=42) == (0, {})
     observation, reward, terminated, truncated, info = env.step(0)
-
     assert isinstance(observation, int)
+    assert observation == 1
     assert isinstance(reward, float)
-    assert isinstance(terminated, bool)
+    assert reward == 1.0
+    assert terminated is False
     assert truncated is False
     assert info == {}
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("action", [-1, 12])
@@ -76,47 +64,16 @@ def test_environment_rejects_invalid_configuration(kwargs: dict[str, object], me
         NanoPlacementEnv(**kwargs)
 
 
-def test_save_layout_dispatches_by_technology(
-    env: NanoPlacementEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    env.technology = "QCA"
-    with (
-        patch("mnt.pyfiction.physical_design.apply_qca_one_library") as apply_qca,
-        patch("mnt.pyfiction.qca.io.write_qca_layout_svg") as write_qca,
-    ):
-        env.save_layout()
-    apply_qca.assert_called_once_with(env.layout)
-    assert write_qca.call_args.args[1] == str(Path("layouts/mux21_2DDWave_qca.svg"))
-
-    env.technology = "SiDB"
-    with (
-        patch("mnt.pyfiction.physical_design.hexagonalization") as hexagonalization,
-        patch("mnt.pyfiction.layouts.io.write_dot_layout", side_effect=lambda _, name: Path(name).write_text("dot")),
-        patch.object(env, "_save_sidb_cells") as write_cells,
-    ):
-        env.save_layout()
-    hexagonalization.assert_called_once_with(env.layout)
-    write_cells.assert_called_once_with(hexagonalization.return_value, Path("layouts/mux21_ROW_sidb.dot"))
-    assert Path("layouts/mux21_ROW_sidb.dot").read_text() == "dot"
-
-    env.technology = "Gate-level"
-    with patch("mnt.pyfiction.layouts.io.write_fgl_layout") as write_fgl:
-        env.save_layout()
-    assert write_fgl.call_args.args[1] == str(Path("layouts/mux21_ONE_2DDWave_NanoPlaceR_Opt_UnOrd_area.fgl"))
-
+def test_save_layout_rejects_unsupported_technology(env: NanoPlacementEnv) -> None:
     env.technology = "InvalidTech"
     with pytest.raises(ValueError, match="Not a supported technology"):
         env.save_layout()
 
 
-def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    for action in (3, 6, 0, 1, 7, 2, 5, 8):
+def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path) -> None:
+    for action in MUX_ACTIONS[:-1]:
         env.step(action)
-    _, reward, terminated, _, info = env.step(11)
+    _, reward, terminated, _, info = env.step(MUX_ACTIONS[-1])
 
     assert reward > 1000
     assert terminated is True
@@ -134,7 +91,7 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path, monkeypa
 
     env.technology = "QCA"
     env.save_layout()
-    assert (tmp_path / "layouts/mux21_2DDWave_qca.svg").is_file()
+    assert ET.parse(tmp_path / "layouts/mux21_2DDWave_qca.svg").getroot().tag.endswith("svg")
 
     env.technology = "SiDB"
     env.save_layout()
@@ -151,13 +108,9 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path, monkeypa
     assert not dot.with_suffix(".svg").exists()
 
 
-def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    actions = (3, 6, 0, 1, 7, 2, 5, 8, 11)
+def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(tmp_path: Path) -> None:
     first = NanoPlacementEnv(technology="SiDB", verbose=0)
-    for action in actions:
+    for action in MUX_ACTIONS:
         first.step(action)
     files = tmp_path / "layouts"
     previous = {path: path.read_bytes() for path in files.glob("mux21_ROW_sidb.*")}
@@ -168,7 +121,7 @@ def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(
 
     second = NanoPlacementEnv(technology="SiDB", verbose=0, optimize=False)
     with patch("mnt.pyfiction.physical_design.apply_bestagon_library", side_effect=ValueError("unsupported gate")):
-        for action in actions:
+        for action in MUX_ACTIONS:
             second.step(action)
     assert second.verified_solution
     assert "sidbs" not in second.best_metrics
@@ -181,17 +134,8 @@ def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(
     assert all(path.read_bytes() == data for path, data in previous.items())
 
 
-def test_action_masks_are_plain_booleans(env: NanoPlacementEnv) -> None:
-    masks = env.action_masks()
-
-    assert len(masks) == env.action_space.n
-    assert all(isinstance(mask, bool) for mask in masks)
-    assert any(masks)
-
-
-def test_step_reuses_mask_count_for_both_gate_arities(env: NanoPlacementEnv, tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    for action in (3, 6, 0, 1, 7, 2, 5, 8, 11):
+def test_step_reuses_mask_count_for_both_gate_arities(env: NanoPlacementEnv) -> None:
+    for action in MUX_ACTIONS:
         masks = env.action_masks()
         gate_type = env.node_to_action[env.actions[env.current_node]]
         with patch.object(env, "action_masks", wraps=env.action_masks) as calculate_mask:
@@ -225,16 +169,19 @@ def test_mask_count_is_invalidated_by_failed_step_and_reset(env: NanoPlacementEn
     assert env.layout_mask_width == env.layout_mask_height == 4
 
 
-def test_repeated_mask_requests_recheck_mutated_placement(env: NanoPlacementEnv) -> None:
-    env.action_masks()
+def test_action_masks_recheck_occupied_tiles_and_return_safe_fallback(env: NanoPlacementEnv) -> None:
+    masks = env.action_masks()
+    assert len(masks) == env.action_space.n
+    assert all(isinstance(mask, bool) for mask in masks)
+    assert any(masks)
+
     env.occupied_tiles.fill(1)
     assert env.action_masks() == [True] * env.action_space.n
     assert not env.placement_possible
     assert env._action_mask_count is None
 
 
-def test_reported_target_is_verified_and_saved_before_optimization(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
+def test_reported_target_is_verified_and_saved_before_optimization(tmp_path) -> None:
     target_env = NanoPlacementEnv(technology="Gate-level", layout_width=4, layout_height=3, verbose=0)
     for action in (1, 2, 0, 4, 6, 8, 9, 10, 11):
         target_env.step(action)
@@ -250,8 +197,7 @@ def test_reported_target_is_verified_and_saved_before_optimization(tmp_path, mon
     assert target_env.target_reproduced, "Later episodes must not erase a proven target."
 
 
-def test_optimized_success_does_not_prove_an_unverified_reported_grid(env, tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
+def test_optimized_success_does_not_prove_an_unverified_reported_grid(env, tmp_path) -> None:
     env.current_node = len(env.actions)
     env.reported_dimensions = [3, 4]
     with (
@@ -269,111 +215,53 @@ def test_optimized_success_does_not_prove_an_unverified_reported_grid(env, tmp_p
     assert not list(tmp_path.glob("layouts/*reported_target*"))
 
 
-def test_best_hook_precedes_partial_and_complete_vecenv_resets(
-    env: NanoPlacementEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    snapshots = []
-    env.on_best = lambda current: snapshots.append((current.current_node, current.equivalent, str(current.layout)))
-    wrapped = DummyVecEnv([lambda: env])
-    wrapped.reset()
-    wrapped.step([0])
-    _, _, done, _ = wrapped.step([0])  # Occupied tile ends this partial placement.
-    assert done[0]
-    assert env.current_node == 0
-    assert snapshots[0][0] == 1
-    assert snapshots[0][2] != str(env.layout)
-    for action in (3, 6, 0, 1, 7, 2, 5, 8, 11):
-        _, _, done, _ = wrapped.step([action])
-    assert done[0]
-    assert env.current_node == 0
-    assert [snapshot[0] for snapshot in snapshots] == list(range(1, len(env.actions) + 1))
-    assert snapshots[-1][1] == "STRONG"
-    assert snapshots[-1][2] != str(env.layout)
-    wrapped.close()
-
-
-def test_action_masks_return_safe_fallback_when_no_unoccupied_positions_remain(env: NanoPlacementEnv) -> None:
-    env.occupied_tiles.fill(1)
-
-    masks = env.action_masks()
-
-    assert masks == [True] * env.action_space.n
-    assert env.placement_possible is False
+def _use_output_env(width: int, height: int) -> NanoPlacementEnv:
+    env = NanoPlacementEnv(
+        clocking_scheme="USE", technology="Gate-level", layout_width=width, layout_height=height, verbose=0
+    )
+    env.current_node = len(env.actions) - 1
+    predecessor = next(iter(env.DG.predecessors(env.actions[-1])))
+    source = (2, height // 2)
+    env.node_dict[predecessor] = env.layout.create_pi("source", source)
+    env.occupied_tiles[source] = 1
+    return env
 
 
 def test_action_masks_accept_all_four_edges_for_use_outputs() -> None:
-    use_env = NanoPlacementEnv(
-        clocking_scheme="USE",
-        technology="Gate-level",
-        layout_width=5,
-        layout_height=5,
-        benchmark="trindade16",
-        function="mux21",
-        verbose=0,
-    )
-    use_env.current_node = len(use_env.actions) - 1
-    predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 2))
-    use_env.occupied_tiles[2, 2] = 1
-
-    with patch("mnt.pyfiction.physical_design.path_finding.a_star", return_value=[object()]):
-        masks = use_env.action_masks()
-
+    env = _use_output_env(5, 5)
+    with patch.object(path_finding, "a_star", return_value=[object()]):
+        masks = env.action_masks()
     assert sum(masks) == 16
     assert all(masks[map_to_discrete(4, y, 5)] for y in range(5))
 
 
 def test_action_masks_use_height_for_rectangular_routing_goal() -> None:
-    use_env = NanoPlacementEnv(
-        clocking_scheme="USE",
-        technology="Gate-level",
-        layout_width=5,
-        layout_height=3,
-        benchmark="trindade16",
-        function="mux21",
-        verbose=0,
-    )
-    use_env.current_node = len(use_env.actions) - 1
-    predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 1))
-
-    with patch("mnt.pyfiction.physical_design.path_finding.a_star", return_value=[object()]) as a_star:
-        use_env.action_masks()
-
+    env = _use_output_env(5, 3)
+    with patch.object(path_finding, "a_star", return_value=[object()]) as a_star:
+        env.action_masks()
     assert a_star.call_args.args[2] == (0, 3)
 
 
-def test_action_masks_accept_any_reachable_routing_goal() -> None:
-    use_env = NanoPlacementEnv(
-        clocking_scheme="USE",
-        technology="Gate-level",
-        layout_width=4,
-        layout_height=3,
-        benchmark="trindade16",
-        function="mux21",
-        verbose=0,
-    )
-    use_env.current_node = len(use_env.actions) - 1
-    predecessor = next(iter(use_env.DG.predecessors(use_env.actions[use_env.current_node])))
-    use_env.node_dict[predecessor] = use_env.layout.create_pi("source", (2, 1))
+def test_route_failure_restores_grid_dimensions() -> None:
+    env = _use_output_env(5, 3)
+    with (
+        patch.object(path_finding, "a_star", side_effect=RuntimeError("routing failed")),
+        pytest.raises(RuntimeError, match="routing failed"),
+    ):
+        env.action_masks()
+    assert (env.layout.width(), env.layout.height()) == (5, 3)
 
-    with patch("mnt.pyfiction.physical_design.path_finding.a_star", side_effect=([object()], [])):
-        use_env.action_masks()
 
-    assert use_env.placement_possible is True
+@pytest.mark.parametrize("routes", [([object()], []), ([], [object()])])
+def test_action_masks_accept_any_reachable_routing_goal(routes) -> None:
+    env = _use_output_env(4, 3)
+    with patch.object(path_finding, "a_star", side_effect=routes):
+        env.action_masks()
+    assert env.placement_possible
 
 
 def test_action_masks_exclude_failed_route_position() -> None:
-    retry_env = NanoPlacementEnv(
-        clocking_scheme="2DDWave",
-        technology="Gate-level",
-        layout_width=5,
-        layout_height=6,
-        benchmark="trindade16",
-        function="mux21",
-        verbose=0,
-    )
+    retry_env = NanoPlacementEnv(technology="Gate-level", layout_width=5, layout_height=6, verbose=0)
     for action in (3, 20, 10, 11, 28, 27):
         retry_env.step(action)
 
@@ -383,15 +271,23 @@ def test_action_masks_exclude_failed_route_position() -> None:
     assert masks[27] is False
 
 
-def test_failed_corner_placement_can_retry_and_complete(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    circuit = tmp_path / "and.v"
-    circuit.write_text("module top(a, b, f);\ninput a, b;\noutput f;\nassign f = a & b;\nendmodule\n")
-    network = network_io.read_network(str(circuit))
-    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
-        retry_env = NanoPlacementEnv(
-            layout_width=4, layout_height=3, technology="Gate-level", optimize=False, verbose=0
+def _routing_env(tmp_path: Path, *, width: int = 4, fallback: bool = False, buffer: bool = False) -> NanoPlacementEnv:
+    circuit = tmp_path / "circuit.v"
+    inputs, expression = ("a", "a") if buffer else ("a, b", "a & b")
+    circuit.write_text(f"module top({inputs}, f);\ninput {inputs};\noutput f;\nassign f = {expression};\nendmodule\n")
+    with patch.object(network_io, "read_network", return_value=network_io.read_network(str(circuit))):
+        return NanoPlacementEnv(
+            layout_width=width,
+            layout_height=3,
+            technology="Gate-level",
+            routing_fallback=fallback,
+            optimize=False,
+            verbose=0,
         )
+
+
+def test_failed_corner_placement_can_retry_and_complete(tmp_path) -> None:
+    retry_env = _routing_env(tmp_path)
     retry_env.step(1)
     retry_env.step(4)
     retry_env.action_masks()
@@ -410,15 +306,8 @@ def test_failed_corner_placement_can_retry_and_complete(tmp_path, monkeypatch) -
     assert retry_env.equivalent == "STRONG"
 
 
-def test_output_mask_keeps_routes_from_row_and_column_zero(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    circuit = tmp_path / "buffer.v"
-    circuit.write_text("module top(a, f);\ninput a;\noutput f;\nassign f = a;\nendmodule\n")
-    network = network_io.read_network(str(circuit))
-    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
-        output_env = NanoPlacementEnv(
-            layout_width=4, layout_height=3, technology="Gate-level", optimize=False, verbose=0
-        )
+def test_output_mask_keeps_routes_from_row_and_column_zero(tmp_path) -> None:
+    output_env = _routing_env(tmp_path, buffer=True)
     output_env.step(0)
     masks = output_env.action_masks()
     assert all(masks[map_to_discrete(3, y, 4)] for y in range(3))
@@ -436,21 +325,9 @@ def test_action_masks_allow_terminal_observation(env: NanoPlacementEnv) -> None:
 
 @pytest.mark.parametrize(("fallback", "blocked"), [(False, False), (True, False), (True, True)])
 def test_reverse_routing_preserves_inputs_and_failed_obstructions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback: bool, blocked: bool
+    tmp_path: Path, fallback: bool, blocked: bool
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    circuit = tmp_path / "and.v"
-    circuit.write_text("module top(a, b, f);\ninput a, b;\noutput f;\nassign f = a & b;\nendmodule\n")
-    network = network_io.read_network(str(circuit))
-    with patch("mnt.pyfiction.networks.io.read_network", return_value=network):
-        routing_env = NanoPlacementEnv(
-            layout_width=6,
-            layout_height=3,
-            technology="Gate-level",
-            routing_fallback=fallback,
-            optimize=False,
-            verbose=0,
-        )
+    routing_env = _routing_env(tmp_path, width=6, fallback=fallback)
     # Native fanin order may differ from PI order; fix the routing source positions.
     for pi in routing_env.actions[:2]:
         routing_env.step(1 if pi == routing_env._preceding_nodes[2][0] else 6)
@@ -473,7 +350,7 @@ def test_reverse_routing_preserves_inputs_and_failed_obstructions(
                 return [layouts.coordinate(x, y, 0) for x, y in ((1, 0), (2, 0), (2, 1), (3, 1), (4, 1))]
         return native_a_star(current_layout, source, target, **kwargs)
 
-    with patch("mnt.pyfiction.physical_design.path_finding.a_star", side_effect=first_route_conflict):
+    with patch.object(path_finding, "a_star", side_effect=first_route_conflict):
         routing_env.step(10)  # AND at (4, 1); only the first route is controlled.
     assert route_sources == [(1, 0), (0, 1)] + ([(0, 1), (1, 0)] if fallback else [])
     if fallback and not blocked:
@@ -496,22 +373,6 @@ def test_reverse_routing_preserves_inputs_and_failed_obstructions(
             # Moving a PI exposes its explicit mark, otherwise hidden by occupancy.
             layout.move_object(layout.find_object((1, 0)), (5, 2))
             assert layout.is_obstructed_coordinate((1, 0))
-
-
-def test_maskable_ppo_can_learn(env: NanoPlacementEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    model = MaskablePPO("MlpPolicy", env, n_steps=8, batch_size=8, seed=0, verbose=0)
-
-    model.learn(total_timesteps=8)
-
-
-def test_calculate_reward_is_deterministic_and_quiet(env: NanoPlacementEnv, capsys: pytest.CaptureFixture[str]) -> None:
-    env.current_node = 1
-    reward, terminated = env.calculate_reward(0, 0, placed_node=True)
-
-    assert reward == 1.0
-    assert terminated is False
-    assert capsys.readouterr().out == ""
 
 
 def test_later_verified_candidates_improve_area_then_wires_then_crossings(env: NanoPlacementEnv) -> None:

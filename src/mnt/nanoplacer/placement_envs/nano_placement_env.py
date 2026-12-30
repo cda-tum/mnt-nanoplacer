@@ -23,8 +23,7 @@ if TYPE_CHECKING:
 
 
 class NanoPlacementEnv(gym.Env):
-    """Environment used by the RL agent to place gates on the layout and route them via A*.
-    Subclass of the Gymnasium environment and reimplements all base functions."""
+    """Place gates in topological order and route their inputs with A*."""
 
     def __init__(
         self,
@@ -41,7 +40,6 @@ class NanoPlacementEnv(gym.Env):
         on_best: Callable[[NanoPlacementEnv], None] | None = None,
         on_target: Callable[[NanoPlacementEnv], None] | None = None,
     ) -> None:
-        """Constructor."""
         super().__init__()
 
         if technology.lower() not in {"qca", "sidb", "gate-level"}:
@@ -61,9 +59,6 @@ class NanoPlacementEnv(gym.Env):
         self.layout_width = layout_width
         self.layout_height = layout_height
 
-        self.layout = layouts.cartesian_gate_layout((self.layout_width, self.layout_height, 2), self.clocking_scheme)
-        self._routing_obstructions = layouts.obstructions()
-
         self.benchmark = benchmark
         self.function = function
         (
@@ -79,24 +74,13 @@ class NanoPlacementEnv(gym.Env):
 
         self.action_space = gym.spaces.Discrete(self.layout_width * self.layout_height)
 
-        self.current_node = 0
-        self.current_pi = 0
-        self.current_po = 0
-
-        self.placement_possible = True
-        self.node_dict: dict[int, layouts.layout_object_id] = {}
         self.max_placed_nodes = 0
-        self.current_tries = 0
-        self.max_tries = 0
         self.tried_positions: set[tuple[int, int]] = set()
-        self._action_mask_count: tuple[int, int, int, int] | None = None
+        self._reset_placement()
         self.start = time()
         self.placement_times = []
-        self.occupied_tiles = np.zeros([self.layout_width, self.layout_height], dtype=int)
         self.verbose = verbose
-        self.layout_mask_width = 4
-        self.layout_mask_height = 4
-        self.optimize = optimize if self.clocking_scheme.upper() == "2DDWAVE" else False
+        self.optimize = optimize and self.clocking_scheme == "2DDWave"
         self.routing_fallback = routing_fallback
         self.on_best = on_best
         self.on_target = on_target
@@ -105,20 +89,18 @@ class NanoPlacementEnv(gym.Env):
         self.best_metrics: dict[str, int] = {}
         self.sidb_dot: Path | None = None
         self.first_solution_time: float | None = None
-        self._candidate_verified = False
         dimensions = layout_dimensions.get(self.clocking_scheme, {}).get(benchmark, {}).get(function)
         self.reported_dimensions = list(dimensions) if dimensions else None
         self.target_reproduced = False
         self.target_equivalent: str | None = None
 
     def reset(self, seed: int | None = None, options: dict[str, object] | None = None) -> tuple[int, dict[str, object]]:  # noqa: ARG002
-        """Creates a new empty layout and resets all placement variables.
-
-        :param seed:       Sets the environment's random seed
-        :param options:    Additional options (not implemented)
-
-        :return:           Current observation (node to be placed next)"""
+        """Start a new episode at node zero, retaining the best placement across episodes."""
         super().reset(seed=seed)
+        self._reset_placement()
+        return self.current_node, {}
+
+    def _reset_placement(self) -> None:
         self.layout = layouts.cartesian_gate_layout((self.layout_width, self.layout_height, 2), self.clocking_scheme)
         self._routing_obstructions = layouts.obstructions()
 
@@ -127,30 +109,21 @@ class NanoPlacementEnv(gym.Env):
         self.current_po = 0
         self.current_tries = 0
         self.placement_possible = True
-        self.node_dict = {}
+        self.node_dict: dict[int, layouts.layout_object_id] = {}
         self.occupied_tiles = np.zeros([self.layout_width, self.layout_height], dtype=int)
-
-        observation = self.current_node
 
         self.max_tries = 0
         self.tried_positions.clear()
-        self._action_mask_count = None
+        self._action_mask_count: tuple[int, int, int, int] | None = None
         self.layout_mask_width = 4
         self.layout_mask_height = 4
         self._candidate_verified = False
 
-        return observation, {}
-
     def step(self, action: int) -> tuple[int, float, bool, bool, dict[str, object]]:
-        """Taking a step in the environment includes:
-            - placing the gate
-            - try to route it with it(s) predecessor(s)
-            - calculate reward
-            - update observation
+        """Try to route all inputs to the chosen tile before placing the next node.
 
-        :param action:    Discrete action output by the policy network
-
-        :return:          Observation, reward, termination, truncation, and info
+        Return the next node index, reward, termination and truncation flags, and
+        terminal diagnostics. A failed route leaves the node available for retry.
         """
         if not self.action_space.contains(action):
             msg = f"Action {action} is outside the action space"
@@ -380,161 +353,72 @@ class NanoPlacementEnv(gym.Env):
         raise ValueError(msg)
 
     def action_masks(self) -> list[bool]:
-        """Calculate action mask based on current partial placement.
-        Additionally, checks termination criteria to stop current placement.
-
-        :return:    Action masks"""
+        """Return the legal tiles in action order and mark unroutable episodes for termination."""
         self._action_mask_count = None
         if self.current_node >= len(self.actions):
             return [True] * self.action_space.n
 
-        preceding_nodes = self._preceding_nodes[self.current_node]
-        possible_positions_nodes = np.ones([self.layout_width, self.layout_height], dtype=int)
+        inputs = self._preceding_nodes[self.current_node]
+        gate = self.node_to_action[self.actions[self.current_node]]
+        wave = self.clocking_scheme == "2DDWave"
+        width, height = self.layout_width, self.layout_height
+        self.layout_mask_width = int(8 + self.current_node * (width - 8) / len(self.actions)) + 1
+        self.layout_mask_height = int(8 + self.current_node * (height - 8) / len(self.actions)) + 1
 
-        self.layout_mask_width = int(8 + ((self.current_node * (self.layout_width - 8)) / len(self.actions))) + 1
-        self.layout_mask_height = int(8 + ((self.current_node * (self.layout_height - 8)) / len(self.actions))) + 1
-        if (
-            self.node_to_action[self.actions[self.current_node]] not in ["INPUT", "OUTPUT"]
-            and len(preceding_nodes) != 1
-        ) and (
-            self.node_to_action[self.actions[self.current_node]] != "OUTPUT"
-            and self.clocking_scheme.upper() == "2DDWAVE"
-        ):
-            possible_positions_nodes[: self.layout_mask_width, : self.layout_mask_height] = 0
-
-        if self.node_to_action[self.actions[self.current_node]] == "INPUT":
-            if self.clocking_scheme.upper() == "2DDWAVE":
-                possible_positions_nodes[0, : self.layout_mask_height] = 0
-                possible_positions_nodes[: self.layout_mask_width, 0] = 0
-            elif self.clocking_scheme.upper() in ("USE", "RES", "ESR"):
-                possible_positions_nodes[0, :] = 0
-                possible_positions_nodes[self.layout_width - 1, :] = 0
-                possible_positions_nodes[:, 0] = 0
-                possible_positions_nodes[:, self.layout_height - 1] = 0
+        # The action index is x + y * width, so x varies fastest.
+        mask = np.zeros((width, height), dtype=bool, order="F")
+        if gate in {"INPUT", "OUTPUT"}:
+            if not wave:
+                if self.clocking_scheme not in {"USE", "RES", "ESR"}:
+                    msg = f"Unsupported clocking scheme: {self.clocking_scheme}"
+                    raise ValueError(msg)
+                mask[0, :] = mask[-1, :] = True
+                mask[:, 0] = mask[:, -1] = True
+            elif gate == "INPUT":
+                mask[0, : self.layout_mask_height] = True
+                mask[: self.layout_mask_width, 0] = True
             else:
-                msg = f"Unsupported clocking scheme: {self.clocking_scheme}"
-                raise ValueError(msg)
-
-        elif self.node_to_action[self.actions[self.current_node]] == "OUTPUT":
-            if self.clocking_scheme.upper() == "2DDWAVE":
-                node = self.node_dict[preceding_nodes[0]]
-                loc = self.layout.get_tile(node)
-                possible_positions_nodes[self.layout_width - 1, max(0, loc.y - 1) : self.layout_mask_height] = 0
-                possible_positions_nodes[max(0, loc.x - 1) : self.layout_mask_width, self.layout_height - 1] = 0
-            elif self.clocking_scheme.upper() in ("USE", "RES", "ESR"):
-                possible_positions_nodes[0, :] = 0
-                possible_positions_nodes[self.layout_width - 1, :] = 0
-                possible_positions_nodes[:, 0] = 0
-                possible_positions_nodes[:, self.layout_height - 1] = 0
-            else:
-                msg = f"Unsupported clocking scheme: {self.clocking_scheme}"
-                raise ValueError(msg)
-
-        elif len(preceding_nodes) == 1 and self.node_to_action[self.actions[self.current_node]] != "OUTPUT":
-            node = self.node_dict[preceding_nodes[0]]
-            loc = self.layout.get_tile(node)
+                loc = self.layout.get_tile(self.node_dict[inputs[0]])
+                mask[-1, max(0, loc.y - 1) : self.layout_mask_height] = True
+                mask[max(0, loc.x - 1) : self.layout_mask_width, -1] = True
+        elif len(inputs) == 1:
+            loc = self.layout.get_tile(self.node_dict[inputs[0]])
             for zone in self.layout.outgoing_clocked_zones(loc):
-                if self.clocking_scheme.upper() == "2DDWAVE":
+                if wave:
                     if (
-                        self.layout.is_empty_tile((zone.x, zone.y, 0))
-                        and zone.x < self.layout_mask_width
+                        zone.x < self.layout_mask_width
                         and zone.y < self.layout_mask_height
+                        and self.layout.is_empty_tile((zone.x, zone.y, 0))
                     ):
-                        possible_positions_nodes[zone.x][zone.y] = 0
+                        mask[zone.x, zone.y] = True
                 else:
-                    if (
-                        self.layout.is_empty_tile((zone.x, zone.y, 0))
-                        and 0 <= zone.x < self.layout_width
-                        and 0 <= zone.y < self.layout_height
-                    ):
-                        possible_positions_nodes[zone.x][zone.y] = 0
-                    for second_zone in self.layout.outgoing_clocked_zones((zone.x, zone.y, 0)):
+                    if 0 <= zone.x < width and 0 <= zone.y < height and self.layout.is_empty_tile((zone.x, zone.y, 0)):
+                        mask[zone.x, zone.y] = True
+                    for second in self.layout.outgoing_clocked_zones((zone.x, zone.y, 0)):
                         if (
-                            self.layout.is_empty_tile((second_zone.x, second_zone.y, 0))
-                            and 0 <= second_zone.x < self.layout_width
-                            and 0 <= second_zone.y < self.layout_height
+                            0 <= second.x < width
+                            and 0 <= second.y < height
+                            and self.layout.is_empty_tile((second.x, second.y, 0))
                         ):
-                            possible_positions_nodes[second_zone.x][second_zone.y] = 0
-
-        elif len(preceding_nodes) == 2:
-            if self.clocking_scheme.upper() == "2DDWAVE":
-                node_1 = self.node_dict[preceding_nodes[0]]
-                loc_1 = self.layout.get_tile(node_1)
-                node_2 = self.node_dict[preceding_nodes[1]]
-                loc_2 = self.layout.get_tile(node_2)
-                min_x = max(loc_1.x, loc_2.x)
-                min_y = max(loc_1.y, loc_2.y)
-                if loc_1.x == loc_2.x:
-                    min_x += 1
-                if loc_1.y == loc_2.y:
-                    min_y += 1
-                possible_positions_nodes[:min_x, :] = 1
-                possible_positions_nodes[:, :min_y] = 1
+                            mask[second.x, second.y] = True
+        elif len(inputs) == 2:
+            if wave:
+                first, second = (self.layout.get_tile(self.node_dict[node]) for node in inputs)
+                min_x = max(first.x, second.x) + (first.x == second.x)
+                min_y = max(first.y, second.y) + (first.y == second.y)
+                mask[min_x : self.layout_mask_width, min_y : self.layout_mask_height] = True
             else:
-                possible_positions_nodes = np.zeros([self.layout_width, self.layout_height], dtype=int)
+                mask.fill(True)
 
-        for node in self.node_dict:
-            if (
-                not self.layout.is_po_tile(self.layout.get_tile(self.node_dict[node]))
-                and self.layout.fanout_size(self.node_dict[node]) == 0
-            ) or (self.layout.fanout_size(self.node_dict[node]) == 1 and self.node_to_action[node] == "FAN-OUT"):
-                possible = False
-                tile = self.layout.get_tile(self.node_dict[node])
-                for zone in self.layout.outgoing_clocked_zones(tile):
-                    if (
-                        self.layout.is_empty_tile((zone.x, zone.y, 0))
-                        and zone.x != self.layout_width
-                        and zone.y != self.layout_height
-                    ) or (
-                        (
-                            self.layout.is_empty_tile((zone.x, zone.y, 1))
-                            and zone.x != self.layout_width
-                            and zone.y != self.layout_height
-                        )
-                        and self.layout.find_object((zone.x, zone.y, 0)) not in self.node_dict.values()
-                    ):
-                        possible = True
-
-                width = self.layout_width + 1
-                height = self.layout_height + 1
-                if self.clocking_scheme.upper() in ("RES", "ESR"):
-                    if ((self.layout_width + 1) % 4) == 1:
-                        width += 1
-                    elif ((self.layout_height + 1) % 4) == 2:
-                        height += 1
-                self.layout.resize((width, height, 2))
-                if self.clocking_scheme.upper() in ("USE", "RES", "ESR"):
-                    goals = []
-                    if (width % 2 == 0) and (height % 2 == 0):
-                        goals.append((0, height - 1))
-                    elif (width % 2 == 1) and (height % 2 == 1):
-                        goals.append((width - 1, 0))
-                    elif (width % 2 == 0) and (height % 2 == 1):
-                        goals.append((width - 1, height - 1))
-                    elif (width % 2 == 1) and (height % 2 == 0):
-                        goals.append((width - 1, 0))
-                        goals.append((0, height - 1))
-                    else:
-                        msg = "Unable to determine a routing goal"
-                        raise ValueError(msg)
-                    possible = any(self._find_path(tile, goal) for goal in goals)
-                elif self.clocking_scheme.upper() == "2DDWAVE" and possible:
-                    goal = (
-                        min(self.layout_width, self.layout_mask_width),
-                        min(self.layout_height, self.layout_mask_height),
-                    )
-                    possible = bool(self._find_path(tile, goal))
-                self.layout.resize((self.layout_width, self.layout_height, 2))
-
-                if not possible:
-                    self.placement_possible = False
-        mask = (possible_positions_nodes == 0) & (self.occupied_tiles == 0)
-        for tried_position in self.tried_positions:
-            mask[tried_position] = False
-        mask = mask.flatten(order="F")
+        mask &= self.occupied_tiles == 0
+        for position in self.tried_positions:
+            mask[position] = False
         if not mask.any():
+            # The policy needs at least one action. step() will end the episode without placing it.
             self.placement_possible = False
-            return [True] * len(mask)
+            return [True] * self.action_space.n
+        if not self._can_route_remaining_outputs():
+            self.placement_possible = False
         if self.current_tries == 0:
             # Only hand the count to the next step; feasibility is recomputed on every mask request.
             self._action_mask_count = (
@@ -543,20 +427,60 @@ class NanoPlacementEnv(gym.Env):
                 self.current_tries,
                 int(np.count_nonzero(mask)),
             )
-        return mask.tolist()
+        return mask.ravel(order="F").tolist()
+
+    def _can_route_remaining_outputs(self) -> bool:
+        """Check that each unfinished connection can still reach a routing goal."""
+        sources = []
+        for node, obj in self.node_dict.items():
+            fanout = self.layout.fanout_size(obj)
+            if not (
+                (fanout == 0 and not self.layout.is_po(obj)) or (fanout == 1 and self.node_to_action[node] == "FAN-OUT")
+            ):
+                continue
+            tile = self.layout.get_tile(obj)
+            # Check the real boundary before expanding it. A new neighbor outside the
+            # grid cannot provide an exit for a blocked 2DDWave gate.
+            if self.clocking_scheme == "2DDWave" and not any(
+                self.layout.is_empty_tile((zone.x, zone.y, 0))
+                or (
+                    self.layout.is_empty_tile((zone.x, zone.y, 1))
+                    and self.layout.find_object((zone.x, zone.y, 0)) not in self.node_dict.values()
+                )
+                for zone in self.layout.outgoing_clocked_zones(tile)
+                if zone.x != self.layout_width and zone.y != self.layout_height
+            ):
+                return False
+            sources.append(tile)
+        if not sources:
+            return True
+
+        width, height = self.layout_width + 1, self.layout_height + 1
+        if self.clocking_scheme in {"RES", "ESR"}:
+            if width % 4 == 1:
+                width += 1
+            elif height % 4 == 2:
+                height += 1
+        if self.clocking_scheme == "2DDWave":
+            goals = [(min(self.layout_width, self.layout_mask_width), min(self.layout_height, self.layout_mask_height))]
+        elif width % 2 == 0:
+            goals = [(0 if height % 2 == 0 else width - 1, height - 1)]
+        else:
+            goals = [(width - 1, 0)]
+            if height % 2 == 0:
+                goals.append((0, height - 1))
+
+        # A* reads the layout. All sources can share the same temporary border.
+        self.layout.resize((width, height, 2))
+        try:
+            return all(any(self._find_path(source, goal) for goal in goals) for source in sources)
+        finally:
+            self.layout.resize((self.layout_width, self.layout_height, 2))
 
     def calculate_reward(self, x: int, y: int, placed_node: bool) -> tuple[float, bool]:
-        """Calculate reward based on whether a node was placed or not.
-        If a node was placed, reward is scaled by the location on the layout if the 2DDWave clocking scheme is used.
-
-        :param x:              X-coordinate of the placed gate
-        :param y:              Y-coordinate of the placed gate
-        :param placed_node:    Indicates whether a gate was placed or not
-
-        :return:               Reward and termination indicator
-        """
+        """Score the placement and save improvements, including verified terminal layouts."""
         reward = 10000.0 if self.current_node == len(self.actions) else float(placed_node)
-        if placed_node and self.clocking_scheme.upper() == "2DDWAVE":
+        if placed_node and self.clocking_scheme == "2DDWave":
             reward *= 1 - ((x + y) / (self.layout_mask_width * self.layout_mask_height))
 
         complete = self.current_node == len(self.actions)

@@ -21,23 +21,28 @@ from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_c
 
 
 @pytest.fixture
-def local_gui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    # Lifecycle checks mock the training process; sizing isolation is exercised separately below.
-    monkeypatch.setattr(gui, "placement_node_count", placement_node_count)
+def gui_client(tmp_path: Path):
     app = gui.create_app(tmp_path / "runs")
     app.config["TESTING"] = True
-    process = Mock()
-    process.poll.return_value = None
-    launch = Mock(return_value=process)
-    monkeypatch.setattr(gui.subprocess, "Popen", launch)
-    monkeypatch.setattr(gui.platform, "platform", lambda: "test-platform")
     client = app.test_client()
     home = client.get("/")
     assert home.status_code == 200
     token = re.search(r'name="csrf-token" content="([^"]+)"', home.get_data(as_text=True))[1]
     client.environ_base["HTTP_X_NANOPLACER_TOKEN"] = token
-    yield app, client, process, launch
+    yield client
     app.extensions["nanoplacer_runs"].close()
+
+
+@pytest.fixture
+def local_gui(gui_client, monkeypatch: pytest.MonkeyPatch):
+    # Lifecycle checks mock the training process; sizing isolation is exercised separately below.
+    monkeypatch.setattr(gui, "placement_node_count", placement_node_count)
+    process = Mock()
+    process.poll.return_value = None
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(gui.subprocess, "Popen", launch)
+    monkeypatch.setattr(gui.platform, "platform", lambda: "test-platform")
+    return gui_client.application, gui_client, process, launch
 
 
 def test_gui_assets_catalog_and_local_request_protection(local_gui) -> None:
@@ -122,45 +127,39 @@ def test_gui_circuit_details_reject_unbundled_paths(local_gui, monkeypatch, quer
     count.assert_not_called()
 
 
-def test_gui_sizing_uses_a_real_worker_and_caches_the_result(tmp_path, monkeypatch) -> None:
+def test_gui_sizing_uses_a_real_worker_and_caches_the_result(gui_client, monkeypatch) -> None:
     gui.placement_node_count.cache_clear()
-    app = gui.create_app(tmp_path / "runs")
-    with app.test_client() as client:
-        response = client.get("/api/circuit?benchmark=trindade16&function=mux21")
-        assert response.status_code == 200
-        assert response.get_json() == {"placement_nodes": 9, "recommended_timesteps": 10000}
-        launch = Mock(side_effect=AssertionError("A cached circuit must not launch another worker"))
-        monkeypatch.setattr(gui, "get_context", launch)
-        assert client.get("/api/circuit?benchmark=trindade16&function=mux21").get_json() == response.get_json()
-        launch.assert_not_called()
+    url = "/api/circuit?benchmark=trindade16&function=mux21"
+    response = gui_client.get(url)
+    assert response.status_code == 200
+    assert response.get_json() == {"placement_nodes": 9, "recommended_timesteps": 10000}
+    launch = Mock(side_effect=AssertionError("A cached circuit must not launch another worker"))
+    monkeypatch.setattr(gui, "get_context", launch)
+    assert gui_client.get(url).get_json() == response.get_json()
     gui.placement_node_count.cache_clear()
 
 
-def test_gui_reports_unsupported_constants_before_launching_training(tmp_path, monkeypatch) -> None:
-    app = gui.create_app(tmp_path / "runs")
+def test_gui_reports_unsupported_constants_before_launching_training(gui_client, monkeypatch) -> None:
+    runs = gui_client.application.extensions["nanoplacer_runs"]
     launch = Mock()
-    monkeypatch.setattr(app.extensions["nanoplacer_runs"], "launch", launch)
-    with app.test_client() as client:
-        home = client.get("/").get_data(as_text=True)
-        token = re.search(r'name="csrf-token" content="([^"]+)"', home)[1]
-        config = {
-            "benchmark": "ISCAS85",
-            "function": "c2670",
-            "minimal_layout_dimension": False,
-            "layout_width": 128,
-            "layout_height": 128,
-            "time_steps": 100,
-        }
-        response = client.post("/api/start", json=config, headers={"X-Nanoplacer-Token": token})
-        assert response.status_code == 400
-        assert "constant-driven" in response.get_json()["error"]
+    monkeypatch.setattr(runs, "launch", launch)
+    config = {
+        "benchmark": "ISCAS85",
+        "function": "c2670",
+        "minimal_layout_dimension": False,
+        "layout_width": 128,
+        "layout_height": 128,
+        "time_steps": 100,
+    }
+    response = gui_client.post("/api/start", json=config)
+    assert response.status_code == 400
+    assert "constant-driven" in response.get_json()["error"]
     launch.assert_not_called()
-    assert not list((tmp_path / "runs").iterdir())
+    assert not list(runs.directory.iterdir())
 
 
-def test_slow_circuit_sizing_does_not_block_status_or_cancel(tmp_path, monkeypatch) -> None:
+def test_slow_circuit_sizing_does_not_block_status_or_cancel(gui_client, monkeypatch) -> None:
     gui.placement_node_count.cache_clear()
-    app = gui.create_app(tmp_path / "runs")
     started = threading.Event()
     responses = []
     monkeypatch.setattr(gui, "_CIRCUIT_TIMEOUT", 2)
@@ -183,18 +182,15 @@ def test_slow_circuit_sizing_does_not_block_status_or_cancel(tmp_path, monkeypat
     monkeypatch.setattr(gui, "get_context", track_context)
 
     def request_size():
-        with app.test_client() as client:
+        with gui_client.application.test_client() as client:
             responses.append(client.get("/api/circuit?benchmark=EPFL&function=hyp"))
 
     sizing = threading.Thread(target=request_size)
     sizing.start()
     try:
         assert started.wait(2)
-        with app.test_client() as client:
-            home = client.get("/").get_data(as_text=True)
-            token = re.search(r'name="csrf-token" content="([^"]+)"', home)[1]
-            assert client.get("/api/status").status_code == 200
-            assert client.post("/api/cancel", json={}, headers={"X-Nanoplacer-Token": token}).status_code == 200
+        assert gui_client.get("/api/status").status_code == 200
+        assert gui_client.post("/api/cancel", json={}).status_code == 200
     finally:
         sizing.join(5)
     assert not sizing.is_alive()
@@ -275,8 +271,7 @@ def test_gui_run_isolation_cancellation_and_artifacts(local_gui, monkeypatch: py
     assert client.get(f"/api/files/{linked_run.name}/layout.fgl").status_code == 404
 
     process.poll.return_value = None
-    stop = Mock()
-    monkeypatch.setattr(gui, "_finish_process", stop)
+    monkeypatch.setattr(gui, "_finish_process", Mock())
     assert client.post("/api/cancel", json={}).get_json()["run"]["status"] == "cancelling"
     assert (directory / "cancel").is_file()
     process.poll.return_value = -15
@@ -284,6 +279,12 @@ def test_gui_run_isolation_cancellation_and_artifacts(local_gui, monkeypatch: py
     assert client.post("/api/start", json={}).status_code == 200
     assert runs.current != directory
     assert (directory / "layouts" / "layout.fgl").exists()
+
+
+def _checkpoint(directory: Path, filename: str, data: str) -> None:
+    (directory / "models").mkdir(exist_ok=True)
+    with zipfile.ZipFile(directory / "models" / filename, "w") as archive:
+        archive.writestr("data", data)
 
 
 def test_gui_resumes_only_matching_saved_models(local_gui) -> None:
@@ -296,8 +297,7 @@ def test_gui_resumes_only_matching_saved_models(local_gui) -> None:
     model.write_bytes(b"unfinished checkpoint")
     process.poll.return_value = 0
     assert client.post("/api/start", json={"resume": True}).status_code == 400
-    with zipfile.ZipFile(model, "w") as archive:
-        archive.writestr("data", "checkpoint fixture")
+    _checkpoint(directory, model.name, "checkpoint fixture")
     assert client.post("/api/start", json={"resume": True, "technology": "QCA"}).status_code == 400
     incompatible = client.post("/api/resume-check", json={"technology": "QCA"}).get_json()
     assert incompatible["can_resume"] is False
@@ -327,18 +327,16 @@ def test_gui_continues_exact_run_and_recovers_checkpoint(local_gui) -> None:
     runs = app.extensions["nanoplacer_runs"]
     first = client.post("/api/start", json={}).get_json()["run"]
     source = runs.current
-    (source / "models").mkdir()
-    with zipfile.ZipFile(source / "models/recovery.zip", "w") as archive:
-        archive.writestr("data", "source recovery")
+    _checkpoint(source, "recovery.zip", "source recovery")
     # An interrupted atomic write can itself be a valid ZIP but must never be selected.
-    with zipfile.ZipFile(source / "models/recovery.tmp.zip", "w") as archive:
-        archive.writestr("data", "unfinished new recovery")
+    _checkpoint(source, "recovery.tmp.zip", "unfinished new recovery")
+    live = client.get("/api/status").get_json()
+    assert not live["can_resume"]
+    assert not live["run"]["checkpoint_available"]
     process.poll.return_value = 1
     assert client.get(f"/api/runs/{first['id']}").get_json()["run"]["checkpoint_available"]
     second = client.post("/api/start", json={}).get_json()["run"]
-    (runs.current / "models").mkdir()
-    with zipfile.ZipFile(runs.current / "models/ppo.zip", "w") as archive:
-        archive.writestr("data", "unrelated newer model")
+    _checkpoint(runs.current, "ppo.zip", "unrelated newer model")
     assert second["id"] != first["id"]
     settings = {"resume": True, "resume_run_id": first["id"], "time_steps": 1000}
     checked = client.post("/api/resume-check", json=settings).get_json()
@@ -361,9 +359,7 @@ def test_gui_checkpoint_provenance_warnings(local_gui) -> None:
     app, client, process, _ = local_gui
     run = client.post("/api/start", json={}).get_json()["run"]
     source = app.extensions["nanoplacer_runs"].current
-    (source / "models").mkdir()
-    with zipfile.ZipFile(source / "models/ppo.zip", "w") as archive:
-        archive.writestr("data", "saved agent")
+    _checkpoint(source, "ppo.zip", "saved agent")
     process.poll.return_value = 0
     manifest_path = source / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -448,6 +444,12 @@ def test_gui_history_replay_and_export_reject_unsafe_files(local_gui, tmp_path: 
     for kind in ("metadata.json", "rewards.csv", "experiment.zip"):
         assert client.get(f"/api/export/{run['id']}/{kind}").status_code == 409
     process.poll.return_value = 0
+    _checkpoint(tmp_path, "outside.zip", "not a local checkpoint")
+    (directory / "models").mkdir(exist_ok=True)
+    (directory / "models" / "linked.zip").symlink_to(tmp_path / "models" / "outside.zip")
+    snapshot = client.get("/api/status").get_json()
+    assert not snapshot["can_resume"]
+    assert not snapshot["run"]["checkpoint_available"]
     outside = tmp_path / "private.json"
     outside.write_text('{"private": true}')
     (directory / "replay" / "1.json").symlink_to(outside)
@@ -469,6 +471,15 @@ def test_gui_history_replay_and_export_reject_unsafe_files(local_gui, tmp_path: 
     (directory / "config.json").unlink()
     (directory / "config.json").symlink_to(outside)
     assert client.get("/api/runs").get_json()["runs"] == []
+
+
+@contextmanager
+def _experiment(client, run_id: str):
+    with (
+        client.get(f"/api/export/{run_id}/experiment.zip") as response,
+        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
+    ):
+        yield archive
 
 
 def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -507,8 +518,7 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
         return archive_write(archive, *args, **kwargs)
 
     monkeypatch.setattr(zipfile.ZipFile, "write", write_without_lock)
-    bundle = client.get(f"/api/export/{run['id']}/experiment.zip")
-    with zipfile.ZipFile(io.BytesIO(bundle.data)) as archive:
+    with _experiment(client, run["id"]) as archive:
         assert set(archive.namelist()) == {
             "config.json",
             "manifest.json",
@@ -520,7 +530,6 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
             "layouts/mux21_ROW_sidb.sqd",
         }
         assert archive.read("layouts/layout.fgl") == b"<fgl/>"
-    bundle.close()
     assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").data == b"<siqad/>"
     assert client.get(f"/api/export/{run['id']}/worker.log").status_code == 404
 
@@ -552,10 +561,7 @@ def test_interrupted_save_preserves_the_independent_target_proof(local_gui, monk
     assert [file["name"] for file in state["files"]] == [proof]
     data = client.get(f"/api/files/{run['id']}/{proof}")
     assert data.status_code == 200
-    with (
-        client.get(f"/api/export/{run['id']}/experiment.zip") as response,
-        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
-    ):
+    with _experiment(client, run["id"]) as archive:
         assert archive.read(f"layouts/{proof}") == data.data
     data.close()
 
@@ -588,10 +594,7 @@ def test_interrupted_sidb_save_excludes_mixed_artifacts(local_gui, monkeypatch: 
     assert "Layout save interrupted" in state["error"]
     assert not state["files"]
     assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").status_code == 404
-    with (
-        client.get(f"/api/export/{run['id']}/experiment.zip") as response,
-        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
-    ):
+    with _experiment(client, run["id"]) as archive:
         assert not any(name.startswith("layouts/") for name in archive.namelist())
         assert json.loads(archive.read("status.json"))["best_metrics"] == first
         assert json.loads(archive.read("preview.json"))["metadata"]["layout_analysis"]["wires"] == first["wires"]
