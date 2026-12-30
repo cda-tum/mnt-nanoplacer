@@ -183,15 +183,20 @@ def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
     metrics = state.get("best_metrics")
     mapped = isinstance(metrics, dict) and "sidbs" in metrics
     sidb_dot = state.get("sidb_dot")
-    folders = ("models",) if _layout_incomplete(run_dir) else ("layouts", "models")
+    interrupted = _layout_incomplete(run_dir)
     return sorted(
         path
-        for folder in folders
+        for folder in ("layouts", "models")
         if not (run_dir / folder).is_symlink()
         for path in (run_dir / folder).glob("*")
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
+        and (
+            not interrupted
+            or folder == "models"
+            or (state.get("target_reproduced") and path.name.endswith("_reported_target.fgl"))
+        )
         and path.name != "plane.fgl"  # Legacy reference, never an agent placement.
         and (not sidb_dot or not path.stem.endswith("_ROW_sidb") or path.with_suffix(".dot").name == sidb_dot)
         and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))

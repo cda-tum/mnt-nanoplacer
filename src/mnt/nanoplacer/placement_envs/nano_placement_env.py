@@ -39,6 +39,7 @@ class NanoPlacementEnv(gym.Env):
         *,
         routing_fallback: bool = False,
         on_best: Callable[[NanoPlacementEnv], None] | None = None,
+        on_target: Callable[[NanoPlacementEnv], None] | None = None,
     ) -> None:
         """Constructor."""
         super().__init__()
@@ -98,6 +99,7 @@ class NanoPlacementEnv(gym.Env):
         self.optimize = optimize if self.clocking_scheme.upper() == "2DDWAVE" else False
         self.routing_fallback = routing_fallback
         self.on_best = on_best
+        self.on_target = on_target
         self.equivalent: str | None = None
         self.verified_solution = False
         self.best_metrics: dict[str, int] = {}
@@ -273,8 +275,7 @@ class NanoPlacementEnv(gym.Env):
             qca_io.write_qca_layout_svg(cell_layout, str(path), simple=len(self.actions) > 200)
         elif self.technology.lower() == "sidb":
             hex_layout = physical_design.hexagonalization(self.layout)
-            path = self._sidb_output(output_dir)
-            layout_io.write_dot_layout(hex_layout, str(path))
+            path = self._save_sidb_dot(hex_layout, output_dir)
             self._save_sidb_cells(hex_layout, path)
         elif self.technology.lower() == "gate-level":
             path = output_dir / (
@@ -289,25 +290,49 @@ class NanoPlacementEnv(gym.Env):
             msg = f"Not a supported technology: {self.technology}"
             raise ValueError(msg)
 
-    def _sidb_output(self, directory: Path) -> Path:
-        """Reserve one basename per run, even when multiple runs share layouts/."""
-        if self.sidb_dot is not None and self.sidb_dot.parent == directory.absolute():
-            # Never put a new DOT next to an older drawing, even if a viewer has locked it.
-            with suppress(OSError):
-                for suffix in (".svg", ".sqd"):
-                    self.sidb_dot.with_suffix(suffix).unlink(missing_ok=True)
-                return directory / self.sidb_dot.name
+    def _save_sidb_dot(self, hex_layout: layouts.hexagonal_gate_layout, directory: Path) -> Path:
+        """Finish writing the new gate layout before retiring a previous set of drawings."""
+        with TemporaryDirectory(dir=directory) as temp:
+            staged = Path(temp) / "layout.dot"
+            layout_io.write_dot_layout(hex_layout, str(staged))
+            if not staged.stat().st_size:
+                msg = "The SiDB gate layout could not be written."
+                raise OSError(msg)
 
-        run = 1
-        while True:
-            stem = self.function if run == 1 else f"{self.function}_{run}"
-            dot = directory / f"{stem}_ROW_sidb.dot"
-            if not any(dot.with_suffix(ext).exists() for ext in (".svg", ".sqd")):
-                with suppress(FileExistsError):
+            if self.sidb_dot is not None and self.sidb_dot.parent == directory.absolute():
+                # Keep the old drawings recoverable until the DOT has been replaced. A locked
+                # drawing or DOT requires a separate basename for the new result.
+                previous = self.sidb_dot
+                try:
+                    for suffix in (".svg", ".sqd"):
+                        drawing = previous.with_suffix(suffix)
+                        if drawing.exists():
+                            drawing.replace(Path(temp) / drawing.name)
+                    staged.replace(previous)
+                except OSError:
+                    for backup in Path(temp).glob("*_ROW_sidb.*"):
+                        backup.replace(directory / backup.name)
+                else:
+                    return directory / previous.name
+
+            run = 0
+            while True:
+                run += 1
+                stem = self.function if run == 1 else f"{self.function}_{run}"
+                dot = directory / f"{stem}_ROW_sidb.dot"
+                if any(dot.with_suffix(ext).exists() for ext in (".svg", ".sqd")):
+                    continue
+                try:
                     dot.touch(exist_ok=False)
-                    self.sidb_dot = dot.absolute()
-                    return dot
-            run += 1
+                except FileExistsError:
+                    continue
+                try:
+                    staged.replace(dot)
+                except OSError:
+                    dot.unlink(missing_ok=True)
+                    raise
+                self.sidb_dot = dot.absolute()
+                return dot
 
     def _save_sidb_cells(self, hex_layout: layouts.hexagonal_gate_layout, dot: Path) -> None:
         """Map the same hexagonal gate layout to Bestagon once per new verified best."""
@@ -554,6 +579,8 @@ class NanoPlacementEnv(gym.Env):
                     temporary.replace(target)
                     self.target_reproduced = True
                     self.target_equivalent = target_equivalent
+                    if self.on_target is not None:
+                        self.on_target(self)
             if self.optimize:
                 physical_design.post_layout_optimization(self.layout)
             if target_equivalent is not None and not self.optimize:

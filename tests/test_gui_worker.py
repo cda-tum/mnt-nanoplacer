@@ -64,7 +64,7 @@ def test_locked_sidb_exports_preserve_the_verified_result(tmp_path: Path, monkey
     replace, unlink = Path.replace, Path.unlink
 
     def locked_sqd(path, target):
-        if target.absolute() == outputs / "mux21_ROW_sidb.sqd":
+        if target.absolute() == outputs / "mux21_ROW_sidb.sqd" or path.absolute() == outputs / "mux21_ROW_sidb.svg":
             raise PermissionError
         return replace(path, target)
 

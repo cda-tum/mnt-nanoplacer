@@ -118,7 +118,7 @@ mnt.nanoplacer --benchmark trindade16 --function mux21 \
 
 Runs store generated layouts in `layouts/` and trained agents in `models/`. By default, the CLI resumes a matching saved model when one exists. Pass `--reset-model` to train from scratch.
 
-Use `--technology SiDB` to save a verified result as a hexagonal gate layout (`.dot`), a Bestagon cell drawing (`.svg`) and a SiQAD design (`.sqd`). The drawing omits empty lattice sites. Repeated runs in the same directory use numbered filenames such as `mux21_2_ROW_sidb.dot` to keep each result together. If the cell library cannot map a placement, the gate layout remains available and the log explains why.
+Use `--technology SiDB` to save a verified result as a hexagonal gate layout (`.dot`), a Bestagon cell drawing (`.svg`) and a SiQAD design (`.sqd`). The drawing omits empty lattice sites. Equivalence is checked on the gate layout. The SiQAD file provides the geometry without input or output labels for simulation. Repeated runs in the same directory use numbered filenames such as `mux21_2_ROW_sidb.dot` to keep each result together. If the cell library cannot map a placement, the gate layout remains available and the log explains why.
 
 The GUI shows training statistics directly. NanoPlaceR also writes scalar metrics to `tensorboard/`. To view them in the TensorBoard dashboard, run `tensorboard --logdir tensorboard/` from the run directory using a separate environment with TensorBoard installed.
 

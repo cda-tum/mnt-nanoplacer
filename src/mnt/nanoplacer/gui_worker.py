@@ -219,6 +219,13 @@ class _Progress(BaseCallback):
         self.status["elapsed"] = round(self.last_write - self.started, 3)
         _write_json(self.run_dir / "status.json", self.status)
 
+    def target_saved(self, env: NanoPlacementEnv) -> None:
+        """Record the independent proof before optimization or a later export can fail."""
+        self.status.update(
+            reported_dimensions=env.reported_dimensions, target_reproduced=True, target_equivalent=env.target_equivalent
+        )
+        self.publish()
+
     def best(self, env: NanoPlacementEnv) -> None:
         complete = env.max_placed_nodes == len(env.actions)
         verified = env.verified_solution
@@ -372,6 +379,7 @@ def run_worker(run_dir: Path) -> int:
             minimal_layout_dimension=False,
             verbose=0,
             on_best=progress.best,
+            on_target=progress.target_saved,
             callback=progress,
         )
         # create_layout saves the checkpoint after learn() returns, including cancellation.

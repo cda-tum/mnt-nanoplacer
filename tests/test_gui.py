@@ -525,6 +525,41 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     assert client.get(f"/api/export/{run['id']}/worker.log").status_code == 404
 
 
+def test_interrupted_save_preserves_the_independent_target_proof(local_gui, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, client, process, _ = local_gui
+    run = client.post("/api/start", json={"technology": "SiDB"}).get_json()["run"]
+    directory = app.extensions["nanoplacer_runs"].current
+    monkeypatch.chdir(directory)
+    progress = _Progress(directory)
+    env = NanoPlacementEnv(
+        technology="SiDB",
+        layout_width=4,
+        layout_height=3,
+        verbose=0,
+        on_best=progress.best,
+        on_target=progress.target_saved,
+    )
+    (directory / "layouts/layout.tmp.fgl").mkdir(parents=True)
+    for action in (1, 2, 0, 4, 6, 8, 9, 10):
+        env.step(action)
+    with pytest.raises(RuntimeError):
+        env.step(11)
+    process.poll.return_value = 1
+    state = client.get("/api/status").get_json()["run"]
+    assert state["target_reproduced"]
+    assert state["target_equivalent"] == "STRONG"
+    proof = "mux21_2DDWave_reported_target.fgl"
+    assert [file["name"] for file in state["files"]] == [proof]
+    data = client.get(f"/api/files/{run['id']}/{proof}")
+    assert data.status_code == 200
+    with (
+        client.get(f"/api/export/{run['id']}/experiment.zip") as response,
+        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
+    ):
+        assert archive.read(f"layouts/{proof}") == data.data
+    data.close()
+
+
 def test_interrupted_sidb_save_excludes_mixed_artifacts(local_gui, monkeypatch: pytest.MonkeyPatch) -> None:
     app, client, process, _ = local_gui
     config = {"technology": "SiDB", "layout_width": 4, "layout_height": 4, "optimize": False}

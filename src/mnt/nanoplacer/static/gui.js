@@ -643,6 +643,8 @@
       ]).then(([data, previous]) => {
         if (previewId() !== key) return;
         if (!data || !data.width || !data.height || !Array.isArray(data.cells)) return;
+        // A live request can cross a worker update. Wait for the matching status poll.
+        if (requestedFrame === null && data.revision != null && data.revision !== run.preview_revision) return;
         const refit = !preview || preview.width !== data.width || preview.height !== data.height;
         changedCells = new Set();
         changedEdges = new Set();

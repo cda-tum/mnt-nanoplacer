@@ -70,11 +70,13 @@ def create_layout(
     seed: int | None = None,
     routing_fallback: bool = False,
     on_best: Callable[[NanoPlacementEnv], None] | None = None,
+    on_target: Callable[[NanoPlacementEnv], None] | None = None,
     callback: BaseCallback | None = None,
     stop_on_solution: bool = False,
 ) -> None:
     """Train a placer; an omitted timestep budget scales with the number of placement nodes.
 
+    on_target runs once when the reported grid has been verified and saved before optimization.
     routing_fallback experimentally retries blocked two-input routes in reverse order.
     It uses separate checkpoints so normal runs do not silently resume a changed search.
     """
@@ -109,7 +111,8 @@ def create_layout(
         verbose=1 if verbose in (1, 3) else 0,
         optimize=optimize,
         routing_fallback=routing_fallback,
-        **({"on_best": on_best} if on_best is not None else {}),
+        on_best=on_best,
+        on_target=on_target,
     )
     if time_steps is None:
         time_steps = recommended_timesteps(len(env.actions))

@@ -93,13 +93,13 @@ def test_save_layout_dispatches_by_technology(
     env.technology = "SiDB"
     with (
         patch("mnt.pyfiction.physical_design.hexagonalization") as hexagonalization,
-        patch("mnt.pyfiction.layouts.io.write_dot_layout") as write_dot,
+        patch("mnt.pyfiction.layouts.io.write_dot_layout", side_effect=lambda _, name: Path(name).write_text("dot")),
         patch.object(env, "_save_sidb_cells") as write_cells,
     ):
         env.save_layout()
     hexagonalization.assert_called_once_with(env.layout)
     write_cells.assert_called_once_with(hexagonalization.return_value, Path("layouts/mux21_ROW_sidb.dot"))
-    assert write_dot.call_args.args[1] == str(Path("layouts/mux21_ROW_sidb.dot"))
+    assert Path("layouts/mux21_ROW_sidb.dot").read_text() == "dot"
 
     env.technology = "Gate-level"
     with patch("mnt.pyfiction.layouts.io.write_fgl_layout") as write_fgl:
@@ -162,6 +162,9 @@ def test_repeated_sidb_runs_keep_their_own_gate_and_cell_exports(
     files = tmp_path / "layouts"
     previous = {path: path.read_bytes() for path in files.glob("mux21_ROW_sidb.*")}
     assert len(previous) == 3
+    with patch.object(layout_io, "write_dot_layout", side_effect=RuntimeError), pytest.raises(RuntimeError):
+        first.save_layout()
+    assert all(path.read_bytes() == data for path, data in previous.items())
 
     second = NanoPlacementEnv(technology="SiDB", verbose=0, optimize=False)
     with patch("mnt.pyfiction.physical_design.apply_bestagon_library", side_effect=ValueError("unsupported gate")):
