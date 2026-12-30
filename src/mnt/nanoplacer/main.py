@@ -79,9 +79,9 @@ def create_layout(
 ) -> None:
     """Train a placer and save its best layout and model checkpoint.
 
-    The Python defaults use the reported grid, a fresh model and post-layout
+    The Python defaults use the preset grid, a fresh model and post-layout
     optimization for 2DDWave. An omitted budget scales with the placement node count.
-    The on_target callback receives the verified reported grid before optimization.
+    The on_target callback receives the verified preset grid before optimization.
     The optional routing fallback retries both inputs in reverse order when only
     the second route fails. It uses a separate checkpoint.
     If training exhausts its budget without a verified solution, a bounded
@@ -148,7 +148,6 @@ def create_layout(
             model.set_random_seed(seed)
         reset_num_timesteps = False
 
-    initial_step = 0 if reset_num_timesteps else model.num_timesteps
     if stop_on_solution:
         stop_callback = ConvertCallback(lambda _locals, _globals: not env.verified_solution)
         callback = CallbackList([callback, stop_callback]) if callback is not None else stop_callback
@@ -170,7 +169,9 @@ def create_layout(
         )
 
     _save_checkpoint(model, model_path)
-    if beam_search and not env.verified_solution and model.num_timesteps - initial_step >= time_steps:
+    # SB3 increments its timestep counter before callbacks can stop a rollout.
+    # Only a completed rollout reaches the PPO update, even at the exact budget.
+    if beam_search and not env.verified_solution and model.rollout_buffer.full:
         if verbose:
             print("PPO finished without a verified layout. Trying policy-guided beam search.")
         recover_layout(env, model.policy, seed, min(time_steps, 50_000), on_search)
@@ -217,7 +218,7 @@ def start() -> None:
         "--minimal-layout-dimension",
         "--minimal_layout_dimension",
         action="store_true",
-        help="If True, experimentally found minimal layout dimensions are used (defaults to False).",
+        help="Use the verified grid preset for the selected circuit and clocking scheme.",
     )
     parser.add_argument(
         "-lw",

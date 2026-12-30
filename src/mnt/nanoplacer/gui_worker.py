@@ -188,6 +188,11 @@ class _Progress(BaseCallback):
             checkpoint_error=None,
         )
 
+    def final_checkpoint(self) -> None:
+        checkpoint = next((self.run_dir / "models").glob("ppo_*.zip"), None)
+        if checkpoint is not None:
+            self.checkpoint_saved(checkpoint, "final")
+
     def save_recovery(self) -> None:
         now = monotonic()
         if self.num_timesteps <= self.baseline or now - self.last_checkpoint < CHECKPOINT_INTERVAL:
@@ -228,6 +233,8 @@ class _Progress(BaseCallback):
 
     def search_progress(self, attempts: int) -> bool:
         """Keep post-training search separate from PPO episodes and allow cancellation."""
+        if not attempts:
+            self.final_checkpoint()
         self.cancelled = (self.run_dir / "cancel").exists()
         self.status["policy_guided"] = True
         self.status["search_steps"] = attempts
@@ -289,6 +296,7 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            qca_unavailable=env.qca_unavailable,
             sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
@@ -395,9 +403,8 @@ def run_worker(run_dir: Path) -> int:
             callback=progress,
         )
         # create_layout saves the checkpoint after learn() returns, including cancellation.
-        checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
-        if checkpoint is not None:
-            progress.checkpoint_saved(checkpoint, "final")
+        if "search_steps" not in progress.status:
+            progress.final_checkpoint()
         cancelled = progress.cancelled or (run_dir / "cancel").exists()
         progress.status["status"] = "cancelled" if cancelled else "completed"
         progress.status["stop_reason"] = (

@@ -50,6 +50,10 @@ def test_gui_assets_catalog_and_local_request_protection(local_gui) -> None:
     catalog = client.get("/api/catalog").get_json()
     assert "mux21" in catalog["benchmarks"]["trindade16"]
     assert catalog["dimensions"]["2DDWave"]["trindade16"]["mux21"] == [4, 3]
+    assert catalog["dimensions"]["2DDWave"]["fontes18"]["2bitAdderMaj"] == [23, 23]
+    for scheme in ("2DDWave", "USE", "RES"):
+        for benchmark in ("trindade16", "fontes18"):
+            assert set(catalog["dimensions"][scheme][benchmark]) == set(catalog["benchmarks"][benchmark])
     assert catalog["clocking_schemes"] == ["2DDWave", "USE", "RES", "ESR"]
     assert client.get("/api/status").get_json() == {"run": None, "can_resume": False}
     for asset in ("gui.css", "gui.js"):

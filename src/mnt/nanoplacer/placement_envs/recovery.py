@@ -74,6 +74,9 @@ def _beam(
         return None
     states = [(env, [], np.flatnonzero(mask), 0.0)]
     for index in range(len(env.actions)):
+        # Even a width-one beam can exhaust a short budget on the first few gates.
+        # Reserve at least one attempt for every gate still to come.
+        limit = budget - (len(env.actions) - index - 1)
         # The observation is the node index. All branches at this depth share one forward pass.
         with torch.inference_mode():
             observation = torch.tensor([index], device=policy.device)
@@ -84,8 +87,8 @@ def _beam(
                 max_x = max((t % width for t in path), default=0)
                 max_y = max((t // width for t in path), default=0)
             for action, prior in _candidates(parent, choices, logits, rng, compact):
-                if env.search_steps >= budget:
-                    return None
+                if env.search_steps >= limit:
+                    break
                 if progress and env.search_steps % 128 == 0 and not progress(env.search_steps):
                     return []  # Explicit cancellation. An exhausted beam returns None and may restart.
                 env.search_steps += 1

@@ -102,6 +102,7 @@ class NanoPlacementEnv(gym.Env):
         self.equivalent: str | None = None
         self.verified_solution = False
         self.best_metrics: dict[str, int] = {}
+        self.qca_unavailable = False
         self.sidb_dot: Path | None = None
         self.first_solution_time: float | None = None
         dimensions = layout_dimensions.get(self.clocking_scheme, {}).get(benchmark, {}).get(function)
@@ -285,10 +286,21 @@ class NanoPlacementEnv(gym.Env):
         output_dir = Path("layouts")
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        self.qca_unavailable = False
         if self.technology.lower() == "qca":
-            cell_layout = physical_design.apply_qca_one_library(self.layout)
             path = output_dir / f"{self.function}_{self.clocking_scheme}_qca.svg"
-            qca_io.write_qca_layout_svg(cell_layout, str(path), simple=len(self.actions) > 200)
+            try:
+                cell_layout = physical_design.apply_qca_one_library(self.layout)
+            except ValueError as exc:
+                # QCA ONE cannot map every native gate, e.g. the XOR in trindade16/FA.
+                path = path.with_suffix(".fgl")
+                layout_io.write_fgl_layout(self.layout, str(path))
+                self.qca_unavailable = True
+                logging.getLogger(__name__).warning(
+                    "QCA mapping unavailable. Saved the gate layout in %s. %s", path, exc
+                )
+            else:
+                qca_io.write_qca_layout_svg(cell_layout, str(path), simple=len(self.actions) > 200)
         elif self.technology.lower() == "sidb":
             hex_layout = physical_design.hexagonalization(self.layout)
             path = self._save_sidb_dot(hex_layout, output_dir)

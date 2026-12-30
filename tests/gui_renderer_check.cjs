@@ -244,7 +244,7 @@ assert.match(learning.byId("target-result").textContent, /not recorded for this 
 learning.run.status = "starting";
 learning.renderLearning();
 learning.renderTarget();
-assert.match(learning.byId("target-result").textContent, /Waiting for reported-target/);
+assert.match(learning.byId("target-result").textContent, /Waiting for grid verification/);
 assert.match(learning.byId("learning-summary").textContent, /Waiting for PPO/);
 console.log("PASS learning and reported-target display: pre-training versus resumed success, bounded placement progress and no inference from optimized area");
 
@@ -432,7 +432,11 @@ console.log("PASS empty current run: historical quality metrics and download lin
   assert.equal(state.steps.value, 40000);
   assert.equal(requests.length, 4, "Toggling automatic mode reuses the loaded recommendation.");
 
-  state.restoreConfig({benchmark: "collection", function: "saved", time_steps: 12345, automatic_time_steps: true});
+  state.preset = () => [23, 23];
+  state.restoreConfig({benchmark: "collection", function: "saved", time_steps: 12345, automatic_time_steps: true,
+    minimal_layout_dimension: true, layout_width: 29, layout_height: 28});
+  assert.equal(state.minimum.checked, false);
+  assert.deepEqual([state.width.value, state.height.value], [29, 28], "Existing grids survive changes to presets.");
   assert.equal(byId("start-button").disabled, false, "A saved resolved budget remains usable during the lookup.");
   requests[4].resolve({placement_nodes: 50, recommended_timesteps: 50000});
   await new Promise(setImmediate);

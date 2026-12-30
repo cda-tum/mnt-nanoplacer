@@ -96,6 +96,12 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path) -> None:
     env.save_layout()
     assert ET.parse(tmp_path / "layouts/mux21_2DDWave_qca.svg").getroot().tag.endswith("svg")
 
+    with patch("mnt.pyfiction.physical_design.apply_qca_one_library", side_effect=ValueError("unsupported gate")):
+        env.save_layout()
+    assert env.qca_unavailable
+    fallback = layout_io.read_fgl_layout(str(tmp_path / "layouts/mux21_2DDWave_qca.fgl"))
+    assert verification.equivalence_checking(fallback, env.network).name == "STRONG"
+
     env.technology = "SiDB"
     env.save_layout()
     dot = tmp_path / "layouts/mux21_ROW_sidb.dot"
@@ -518,6 +524,18 @@ def test_beam_search_follows_policy_within_legal_tiles(env, policy) -> None:
     assert all(call.args[:2] != (1, 1) for call in place.call_args_list)
 
 
+def test_beam_search_reserves_one_attempt_per_remaining_gate(env, policy) -> None:
+    def distribution(observation):
+        logits = torch.zeros(1, env.action_space.n)
+        logits[0, MUX_ACTIONS[observation.item()]] = 100
+        return SimpleNamespace(distribution=SimpleNamespace(logits=logits))
+
+    with patch.object(policy, "get_distribution", side_effect=distribution):
+        recover_layout(env, policy, seed=42, budget=len(env.actions))
+    assert env.search_steps == len(env.actions)
+    assert env.verified_solution
+
+
 def test_beam_search_only_exports_verified_winner(env, policy, tmp_path) -> None:
     env.optimize = False
     saved = []
@@ -534,7 +552,7 @@ def test_beam_search_only_exports_verified_winner(env, policy, tmp_path) -> None
 def test_beam_search_honors_budget_and_cancellation(env, policy, tmp_path) -> None:
     env.on_best = Mock()
     recover_layout(env, policy, seed=42, budget=16)
-    assert env.search_steps == 16
+    assert 0 < env.search_steps <= 16
     env.on_best.assert_not_called()
     assert not (tmp_path / "layouts").exists()
     env = NanoPlacementEnv(technology="Gate-level", verbose=0, on_best=Mock())

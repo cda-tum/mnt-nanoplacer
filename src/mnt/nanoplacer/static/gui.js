@@ -160,8 +160,8 @@
     byId("grid-fields").hidden = minimum.checked;
     byId("dimension-hint").hidden = minimum.checked;
     byId("dimension-hint").textContent = dimensions
-      ? `Reported minimum: ${dimensions[0]} × ${dimensions[1]} tiles.`
-      : "No reported minimum. Choose a grid size.";
+      ? `Preset grid · ${dimensions[0]} × ${dimensions[1]} tiles.`
+      : "No preset available. Choose a grid size.";
     const area = Number(width.value) * Number(height.value);
     byId("tile-count").textContent = minimum.checked
       ? `${width.value} × ${height.value} tiles` : `${numbers.format(area || 0)} tiles`;
@@ -256,7 +256,10 @@
     fillCircuits(config.function);
     technology.value = config.technology;
     clocking.value = config.clocking_scheme;
-    minimum.checked = Boolean(config.minimal_layout_dimension);
+    // Keep saved runs on their original grid when a preset changes.
+    const dimensions = preset();
+    minimum.checked = Boolean(config.minimal_layout_dimension && dimensions
+      && config.layout_width === dimensions[0] && config.layout_height === dimensions[1]);
     width.value = config.layout_width;
     height.value = config.layout_height;
     steps.value = config.time_steps;
@@ -432,6 +435,7 @@
       };
       outcome = equivalence[run.equivalent] || "Complete layout found · equivalence not verified.";
       if (run.search_steps != null) outcome = `${beamLabel(run)} found the layout after ${count(run.search_steps)} attempts. ${outcome}`;
+      if (run.qca_unavailable) outcome += " QCA mapping unavailable. The verified gate layout is available as FGL.";
     }
     else if (active && run.search_steps != null) outcome = `Trying alternative placements after training · ${count(run.search_steps)} attempts`;
     else if (run.complete_candidate) outcome = "All gates placed. Equivalence unverified.";
@@ -474,12 +478,12 @@
     const dimensions = run.reported_dimensions;
     if (!Array.isArray(dimensions)) {
       target.textContent = run.target_reproduced == null
-        ? activeStates.has(run.status) ? "Waiting for reported-target verification data…" : "Reported-target proof was not recorded for this older run."
-        : "No reported target dimensions for this circuit and clocking.";
+        ? activeStates.has(run.status) ? "Waiting for grid verification…" : "Grid verification was not recorded for this older run."
+        : "No preset grid for this circuit and clocking scheme.";
     } else if (run.target_reproduced === true) {
-      target.textContent = `Reported target reproduced · ${dimensions[0]} × ${dimensions[1]} tiles · ${run.target_equivalent === "WEAK" ? "weak equivalence (timing differs)" : "strong equivalence"} before post-optimization.`;
+      target.textContent = `Preset grid reproduced · ${dimensions[0]} × ${dimensions[1]} tiles · ${run.target_equivalent === "WEAK" ? "weak equivalence (timing differs)" : "strong equivalence"} before post-optimization.`;
     } else {
-      target.textContent = `Reported target: ${dimensions[0]} × ${dimensions[1]} tiles · ${run.target_reproduced == null ? "proof unavailable" : "not reproduced in this run"}. A smaller optimized result from another grid does not establish reproduction of this exact target.`;
+      target.textContent = `Preset grid · ${dimensions[0]} × ${dimensions[1]} tiles · ${run.target_reproduced == null ? "proof unavailable" : "not reproduced in this run"}. Verification uses the exact grid before optimization.`;
     }
   }
 
