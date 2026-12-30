@@ -422,6 +422,7 @@
     byId("elapsed-value").textContent = elapsed(run.elapsed);
     byId("placed-value").textContent = run.total_nodes == null ? count(run.best_placed) : `${count(run.best_placed)} / ${count(run.total_nodes)}`;
     byId("progress-label").textContent = actual > total ? "Finishing rollout" : `${count(actual)} / ${count(total)} timesteps`;
+    if (run.search_steps != null && active) byId("progress-label").textContent = "Beam search";
     let outcome;
     if (run.error) outcome = run.error;
     else if (run.verified_solution || run.solution_found) {
@@ -430,7 +431,9 @@
         WEAK: "Weak equivalence verified. Timing differs.",
       };
       outcome = equivalence[run.equivalent] || "Complete layout found · equivalence not verified.";
+      if (run.search_steps != null) outcome = `Beam search found the layout after ${count(run.search_steps)} attempts. ${outcome}`;
     }
+    else if (active && run.search_steps != null) outcome = `Trying alternative placements after training · ${count(run.search_steps)} attempts`;
     else if (run.complete_candidate) outcome = "All gates placed. Equivalence unverified.";
     else if (run.status === "cancelled") outcome = "Stopped. Available partial results and saved files are preserved.";
     else if (run.status === "completed") outcome = "Budget finished without a complete layout. Try another seed, more timesteps, or a larger grid.";
@@ -484,7 +487,8 @@
     byId("ppo-epochs").textContent = count(run?.ppo_epochs);
     byId("ppo-epochs-total").textContent = count(run?.ppo_epochs_total);
     let learning = "Epochs count PPO optimization passes, not environment steps. Training episodes are online exploration, not an independent policy evaluation.";
-    if (run?.ppo_epochs == null) learning = `${activeStates.has(run?.status) ? "Waiting for PPO learning statistics…" : "PPO learning statistics are available for new runs."} ${learning}`;
+    if (run?.search_steps != null) learning = `Beam search tried ${count(run.search_steps)} placements after training. The charts only include PPO timesteps. ${learning}`;
+    else if (run?.ppo_epochs == null) learning = `${activeStates.has(run?.status) ? "Waiting for PPO learning statistics…" : "PPO learning statistics are available for new runs."} ${learning}`;
     else if (run.first_solution_ppo_epochs_total === 0) learning = `First verified solution was found before any PPO training epoch: successful exploration, not evidence of a learned policy. ${learning}`;
     else if (run.first_solution_ppo_epochs === 0 && run.first_solution_ppo_epochs_total > 0) learning = `First verified solution preceded this run's first PPO training epoch, using a previously trained checkpoint (${count(run.first_solution_ppo_epochs_total)} epochs). ${learning}`;
     else if (run.first_solution_ppo_epochs != null) learning = `First verified solution at step ${count(run.first_solution_timestep)}, after ${count(run.first_solution_ppo_epochs)} PPO training epochs in this run. ${learning}`;
@@ -498,7 +502,7 @@
     byId("placement-progress").value = percent;
     byId("placement-progress-value").textContent = total > 0 ? `${count(placed)} / ${count(total)} · ${Math.floor(percent)}%` : "—";
     const improvement = history.findLast((point, index) => index > 0 && point[1] > history[index - 1][1]);
-    byId("placement-summary").textContent = `Best observed placement, not the current episode.${improvement ? ` Latest sampled improvement at step ${count(improvement[0])}.` : ""} Complete placement still requires equivalence verification.`;
+    byId("placement-summary").textContent = `Best placement during PPO training.${improvement ? ` Latest sampled improvement at step ${count(improvement[0])}.` : ""} Complete placement still requires equivalence verification.`;
     const checkpoint = run?.checkpoint;
     byId("checkpoint-warning").hidden = !run?.checkpoint_error;
     byId("checkpoint-warning").textContent = run?.checkpoint_error || "";
@@ -593,7 +597,7 @@
       return text;
     });
     byId("comparison-summary").replaceChildren(...summaries);
-    byId("comparison-caption").textContent = `Latest ${Math.min(10, filtered.length)} of ${count(filtered.length)} ${byId("matching-runs").checked ? "matching" : "saved"} runs. Summaries cover all listed history, grouped by settings and provenance; only the first completed fresh run per seed counts. Training success is not an independent policy evaluation.`;
+    byId("comparison-caption").textContent = `Latest ${Math.min(10, filtered.length)} of ${count(filtered.length)} ${byId("matching-runs").checked ? "matching" : "saved"} runs. Summaries cover all listed history, grouped by settings and provenance; only the first completed fresh run per seed counts. Verified totals include beam search results, marked in the table.`;
     const rows = filtered.slice(0, 10).map(item => {
       const row = document.createElement("tr");
       const metrics = item.best_metrics || {};
@@ -607,7 +611,7 @@
         `${count(metrics.wires)} / ${count(metrics.crossings)}`,
         count(analysis?.critical_path),
         count(analysis?.cycles_per_result),
-        item.verified_solution || item.solution_found ? item.equivalent || "Yes" : item.complete_candidate ? "No" : "—",
+        item.verified_solution || item.solution_found ? `${item.equivalent || "Yes"}${item.search_steps != null ? " · beam" : ""}` : item.complete_candidate ? "No" : "—",
         elapsed(item.first_solution_time),
         elapsed(item.elapsed),
       ];
@@ -753,10 +757,11 @@
     byId("preview-kind").textContent = complete ? "Verified layout" : "Placement · not verified";
     byId("preview-kind").dataset.complete = String(complete);
     const metadata = current ? preview?.metadata : null;
+    const phase = metadata?.search_steps != null ? "beam search" : `step ${count(metadata?.timestep)}`;
     byId("layout-analysis").hidden = !complete || !metadata?.layout_analysis;
     byId("replay-summary").textContent = replayFrame === null
       ? `Latest best placement · ${count(run?.replay_count || 0)} saved improvements${run?.replay_truncated ? " (recording limit reached; latest result still updates)" : ""}.`
-      : `Improvement ${replayFrame + 1} / ${count(run?.replay_count)}${metadata ? ` · step ${count(metadata.timestep)} · ${elapsed(metadata.elapsed)} · ${count(metadata.placed)} placement nodes` : " · loading…"}. Orange marks changes from the previous saved improvement.`;
+      : `Improvement ${replayFrame + 1} / ${count(run?.replay_count)}${metadata ? ` · ${phase} · ${elapsed(metadata.elapsed)} · ${count(metadata.placed)} placement nodes` : " · loading…"}. Orange marks changes from the previous saved improvement.`;
   }
 
   function stopReplay() {

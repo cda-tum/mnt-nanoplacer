@@ -187,7 +187,7 @@ def test_start_forwards_cli_arguments_by_keyword(monkeypatch: pytest.MonkeyPatch
     command = (
         "mnt.nanoplacer --benchmark TOY --function xor2 --clocking-scheme USE --technology QCA "
         "--minimal-layout-dimension --layout-width 8 --layout-height 9 --time-steps 12 --reset-model "
-        "--verbose 3 --optimize --routing-fallback --seed 42 --stop-on-solution"
+        "--verbose 3 --optimize --routing-fallback --seed 42 --stop-on-solution --no-beam-search"
     )
     monkeypatch.setattr(sys, "argv", command.split())
     with patch("mnt.nanoplacer.main.create_layout") as create:
@@ -206,6 +206,7 @@ def test_start_forwards_cli_arguments_by_keyword(monkeypatch: pytest.MonkeyPatch
         verbose=3,
         optimize=True,
         routing_fallback=True,
+        beam_search=False,
         seed=42,
         stop_on_solution=True,
     )

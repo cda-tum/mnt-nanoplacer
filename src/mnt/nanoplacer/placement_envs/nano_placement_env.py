@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -74,6 +75,20 @@ class NanoPlacementEnv(gym.Env):
 
         self.action_space = gym.spaces.Discrete(self.layout_width * self.layout_height)
 
+        # A splitter feeding two local gates needs two different exit tiles.
+        indices = {node: i for i, node in enumerate(self.actions)}
+        self._local_children = {
+            node: sorted(
+                indices[child]
+                for child in self.DG.successors(node)
+                if self.node_to_action[child] != "OUTPUT" and self.DG.in_degree(child) == 1
+            )
+            for node in self.actions
+            if self.node_to_action[node] == "FAN-OUT"
+        }
+        self.search_steps = 0
+        self._wave_start = 8
+        self._stalled_episodes = 0
         self.max_placed_nodes = 0
         self.tried_positions: set[tuple[int, int]] = set()
         self._reset_placement()
@@ -97,6 +112,13 @@ class NanoPlacementEnv(gym.Env):
     def reset(self, seed: int | None = None, options: dict[str, object] | None = None) -> tuple[int, dict[str, object]]:  # noqa: ARG002
         """Start a new episode at node zero, retaining the best placement across episodes."""
         super().reset(seed=seed)
+        if seed is not None:
+            self._wave_start = 8
+            self._stalled_episodes = 0
+        elif self._stalled_episodes >= 128 and not self.verified_solution:
+            # Switch between the regular and compact regions only at episode boundaries.
+            self._wave_start = 4 if self._wave_start == 8 else 8
+            self._stalled_episodes = 0
         self._reset_placement()
         return self.current_node, {}
 
@@ -110,7 +132,7 @@ class NanoPlacementEnv(gym.Env):
         self.current_tries = 0
         self.placement_possible = True
         self.node_dict: dict[int, layouts.layout_object_id] = {}
-        self.occupied_tiles = np.zeros([self.layout_width, self.layout_height], dtype=int)
+        self.occupied_tiles = np.zeros([self.layout_width, self.layout_height], dtype=bool)
 
         self.max_tries = 0
         self.tried_positions.clear()
@@ -131,7 +153,6 @@ class NanoPlacementEnv(gym.Env):
 
         x, y = map_to_multidiscrete(action, self.layout_width)
 
-        preceding_nodes = self._preceding_nodes[self.current_node]
         cached_count = self._action_mask_count
         self._action_mask_count = None
         mask_count = (
@@ -144,66 +165,15 @@ class NanoPlacementEnv(gym.Env):
             done = True
             reward = 0.0
         else:
-            action_node = self.actions[self.current_node]
-            gate = self.node_to_action[action_node]
-            if gate == "INPUT":
-                self.node_dict[action_node] = self.layout.create_pi(self.pi_names[self.current_pi], (x, y))
-                self.current_pi += 1
-                placed_node = True
-            elif gate in {"AND", "OR", "XOR", "INV", "FAN-OUT", "BUF", "OUTPUT"}:
-                if self.current_tries == 0:
-                    self.max_tries = mask_count if mask_count is not None else sum(self.action_masks())
-                    self._action_mask_count = None
-                self.tried_positions.add((x, y))
-
-                inputs = tuple(self.node_dict[node] for node in preceding_nodes)
-                source_tile = self.layout.get_tile(inputs[0])
-                if len(inputs) == 2:
-                    second_tile = self.layout.get_tile(inputs[1])
-                    first_path, second_path = self._two_input_paths(source_tile, second_tile, (x, y))
-                    if self.routing_fallback and first_path and not second_path:
-                        second_path, first_path = self._two_input_paths(second_tile, source_tile, (x, y))
-                    paths = (first_path, second_path)
-                else:
-                    paths = (self._find_path(source_tile, (x, y)),)
-
-                # A* can target an empty tile. Failed attempts leave no placeholder to move or disconnect.
-                placed_node = all(paths)
-                if placed_node:
-                    if len(inputs) == 2:
-                        destination = self.place_node_with_2_inputs(x, y, inputs[0], inputs[1])
-                    else:
-                        destination = self.place_node_with_1_input(x, y, inputs[0])
-                    self.node_dict[action_node] = destination
-                    for index, path in enumerate(paths):
-                        physical_design.route_path(self.layout, path, layouts.layout_input_port(destination, index))
-                        for wire in path[1:-1]:
-                            self.occupied_tiles[wire.x][wire.y] = 1
-                    if gate == "OUTPUT":
-                        self.current_po += 1
-                    self.current_tries = 0
-                else:
-                    self.current_tries += 1
-                    if self.current_tries == self.max_tries:
-                        self.placement_possible = False
-            else:
-                msg = f"Not a valid node: {gate}"
-                raise ValueError(msg)
-
-            if placed_node:
-                self.current_node += 1
-                self.tried_positions.clear()
-                self.occupied_tiles[x][y] = 1
-                # A partially connected fanout looks like a crossable wire until its second output is routed.
-                if gate in {"FAN-OUT", "BUF"}:
-                    self._routing_obstructions.obstruct_coordinate((x, y, 1))
-
+            placed_node = self._place_node(x, y, mask_count)
             reward, done = self.calculate_reward(
                 x=x,
                 y=y,
                 placed_node=placed_node,
             )
 
+        if done and self.clocking_scheme == "2DDWave":
+            self._stalled_episodes += 1
         observation = self.current_node
 
         info = (
@@ -218,6 +188,79 @@ class NanoPlacementEnv(gym.Env):
             else {}
         )
         return observation, reward, done, False, info
+
+    def _place_node(self, x: int, y: int, mask_count: int | None) -> bool:
+        """Attempt one placement without scoring, exporting or notifying the trainer."""
+        preceding_nodes = self._preceding_nodes[self.current_node]
+        action_node = self.actions[self.current_node]
+        gate = self.node_to_action[action_node]
+        if gate == "INPUT":
+            self.node_dict[action_node] = self.layout.create_pi(self.pi_names[self.current_pi], (x, y))
+            self.current_pi += 1
+            placed_node = True
+        elif gate in {"AND", "OR", "XOR", "INV", "FAN-OUT", "BUF", "OUTPUT"}:
+            if self.current_tries == 0:
+                # Avoid spending a full episode retrying hundreds of destinations for one blocked gate.
+                self.max_tries = min(16, mask_count if mask_count is not None else sum(self.action_masks()))
+                self._action_mask_count = None
+            self.tried_positions.add((x, y))
+
+            inputs = tuple(self.node_dict[node] for node in preceding_nodes)
+            source_tile = self.layout.get_tile(inputs[0])
+            if len(inputs) == 2:
+                second_tile = self.layout.get_tile(inputs[1])
+                first_path, second_path = self._two_input_paths(source_tile, second_tile, (x, y))
+                if self.routing_fallback and first_path and not second_path:
+                    second_path, first_path = self._two_input_paths(second_tile, source_tile, (x, y))
+                paths = (first_path, second_path)
+            else:
+                paths = (self._find_path(source_tile, (x, y)),)
+
+            # A* can target an empty tile. Failed attempts leave no placeholder to move or disconnect.
+            placed_node = all(paths)
+            if placed_node:
+                if len(inputs) == 2:
+                    destination = self.place_node_with_2_inputs(x, y, inputs[0], inputs[1])
+                else:
+                    destination = self.place_node_with_1_input(x, y, inputs[0])
+                self.node_dict[action_node] = destination
+                for index, path in enumerate(paths):
+                    physical_design.route_path(self.layout, path, layouts.layout_input_port(destination, index))
+                    for wire in path[1:-1]:
+                        self.occupied_tiles[wire.x][wire.y] = 1
+                if gate == "OUTPUT":
+                    self.current_po += 1
+                self.current_tries = 0
+            else:
+                self.current_tries += 1
+                if self.current_tries == self.max_tries:
+                    self.placement_possible = False
+        else:
+            msg = f"Not a valid node: {gate}"
+            raise ValueError(msg)
+
+        if placed_node:
+            self.current_node += 1
+            self.tried_positions.clear()
+            self.occupied_tiles[x][y] = 1
+            # A partially connected fanout looks like a crossable wire until its second output is routed.
+            if gate in {"FAN-OUT", "BUF"}:
+                self._routing_obstructions.obstruct_coordinate((x, y, 1))
+
+        return placed_node
+
+    def _branch(self) -> NanoPlacementEnv:
+        """Fork a legal partial placement for search, sharing only read-only circuit data."""
+        child = copy(self)
+        child.layout = self.layout.clone()
+        child.node_dict = self.node_dict.copy()
+        child.occupied_tiles = self.occupied_tiles.copy()
+        child.tried_positions = set()
+        child._action_mask_count = None
+        child._routing_obstructions = layouts.obstructions()
+        for tile in self._routing_obstructions.obstructed_coordinates():
+            child._routing_obstructions.obstruct_coordinate(tile)
+        return child
 
     def _find_path(self, source, target):
         return path_finding.a_star(self.layout, source, target, crossings=True, obstructions=self._routing_obstructions)
@@ -352,6 +395,34 @@ class NanoPlacementEnv(gym.Env):
         msg = "Current node does not have exactly two inputs"
         raise ValueError(msg)
 
+    def _wave_bounds(self, index: int) -> tuple[int, int]:
+        start = self._wave_start
+        return (
+            int(start + index * (self.layout_width - start) / len(self.actions)) + 1,
+            int(start + index * (self.layout_height - start) / len(self.actions)) + 1,
+        )
+
+    def _open_exit(self, zone: layouts.coordinate) -> bool:
+        ground = (zone.x, zone.y, 0)
+        return self.layout.is_empty_tile(ground) or (
+            self.layout.is_empty_tile((zone.x, zone.y, 1))
+            and self.layout.find_object(ground) not in self.node_dict.values()
+        )
+
+    def _fanout_fits(self, x: int, y: int) -> bool:
+        """Check each outgoing branch can still leave this splitter."""
+        exits = self.layout.outgoing_clocked_zones((x, y))
+        # A wire can still be crossed. Do not require both exits to be empty on the ground layer.
+        if sum(self._open_exit(tile) for tile in exits) < 2:
+            return False
+        if self.clocking_scheme == "2DDWave":
+            # Unary children must occupy adjacent tiles. Account for growth before each is placed.
+            for needed, index in enumerate(self._local_children[self.actions[self.current_node]], 1):
+                width, height = self._wave_bounds(index)
+                if sum(t.x < width and t.y < height and self.layout.is_empty_tile(t) for t in exits) < needed:
+                    return False
+        return True
+
     def action_masks(self) -> list[bool]:
         """Return the legal tiles in action order and mark unroutable episodes for termination."""
         self._action_mask_count = None
@@ -362,8 +433,7 @@ class NanoPlacementEnv(gym.Env):
         gate = self.node_to_action[self.actions[self.current_node]]
         wave = self.clocking_scheme == "2DDWave"
         width, height = self.layout_width, self.layout_height
-        self.layout_mask_width = int(8 + self.current_node * (width - 8) / len(self.actions)) + 1
-        self.layout_mask_height = int(8 + self.current_node * (height - 8) / len(self.actions)) + 1
+        self.layout_mask_width, self.layout_mask_height = self._wave_bounds(self.current_node)
 
         # The action index is x + y * width, so x varies fastest.
         mask = np.zeros((width, height), dtype=bool, order="F")
@@ -413,6 +483,9 @@ class NanoPlacementEnv(gym.Env):
         mask &= self.occupied_tiles == 0
         for position in self.tried_positions:
             mask[position] = False
+        if gate == "FAN-OUT":
+            for x, y in zip(*mask.nonzero(), strict=True):
+                mask[x, y] = self._fanout_fits(int(x), int(y))
         if not mask.any():
             # The policy needs at least one action. step() will end the episode without placing it.
             self.placement_possible = False
@@ -442,11 +515,7 @@ class NanoPlacementEnv(gym.Env):
             # Check the real boundary before expanding it. A new neighbor outside the
             # grid cannot provide an exit for a blocked 2DDWave gate.
             if self.clocking_scheme == "2DDWave" and not any(
-                self.layout.is_empty_tile((zone.x, zone.y, 0))
-                or (
-                    self.layout.is_empty_tile((zone.x, zone.y, 1))
-                    and self.layout.find_object((zone.x, zone.y, 0)) not in self.node_dict.values()
-                )
+                self._open_exit(zone)
                 for zone in self.layout.outgoing_clocked_zones(tile)
                 if zone.x != self.layout_width and zone.y != self.layout_height
             ):
@@ -538,6 +607,7 @@ class NanoPlacementEnv(gym.Env):
                 print(f"New best placement: {self.current_node}/{len(self.actions)} ({time() - self.start:.2f}s)")
             if self.verbose == 1:
                 print(self.layout)
+            self._stalled_episodes = 0
             self.max_placed_nodes = self.current_node
             self.placement_times.append(time() - self.start)
             self.equivalent = equivalent

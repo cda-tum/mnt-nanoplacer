@@ -226,14 +226,23 @@ class _Progress(BaseCallback):
         )
         self.publish()
 
+    def search_progress(self, attempts: int) -> bool:
+        """Keep post-training search separate from PPO episodes and allow cancellation."""
+        self.cancelled = (self.run_dir / "cancel").exists()
+        self.status["search_steps"] = attempts
+        if not attempts or self.cancelled or monotonic() - self.last_write >= 0.25:
+            self.publish()
+        return not self.cancelled
+
     def best(self, env: NanoPlacementEnv) -> None:
         complete = env.max_placed_nodes == len(env.actions)
         verified = env.verified_solution
         self.training_epochs()
         preview = layout_preview(env)
         preview["metadata"] = {
-            # This hook runs inside env.step(), before SB3 increments its timestep counter.
-            "timestep": max(0, self.num_timesteps - self.baseline) + 1,
+            # SB3 increments after the hook. Recovery runs after the final PPO step.
+            "timestep": max(0, self.num_timesteps - self.baseline) + int("search_steps" not in self.status),
+            "search_steps": self.status.get("search_steps"),
             "elapsed": round(monotonic() - self.started, 3),
             "placed": env.max_placed_nodes,
             "verified": verified,
@@ -287,13 +296,14 @@ class _Progress(BaseCallback):
             target_equivalent=env.target_equivalent,
             preview_revision=preview["revision"],
         )
-        if verified and self.status["first_solution_timestep"] is None:
+        if "search_steps" not in self.status:
+            self.placement_sample(preview["metadata"]["timestep"])
+        if verified and "search_steps" not in self.status and self.status["first_solution_timestep"] is None:
             self.status.update(
                 first_solution_timestep=preview["metadata"]["timestep"],
                 first_solution_ppo_epochs=self.status["ppo_epochs"],
                 first_solution_ppo_epochs_total=self.status["ppo_epochs_total"],
             )
-        self.placement_sample(preview["metadata"]["timestep"])
         self.publish()
 
     def _on_training_start(self) -> None:
@@ -379,6 +389,7 @@ def run_worker(run_dir: Path) -> int:
             minimal_layout_dimension=False,
             verbose=0,
             on_best=progress.best,
+            on_search=progress.search_progress,
             on_target=progress.target_saved,
             callback=progress,
         )

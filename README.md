@@ -128,6 +128,12 @@ Use `--stop-on-solution` or `stop_on_solution=True` to stop and save a checkpoin
 Otherwise, training continues and NanoPlaceR keeps the verified layout with the smallest area, breaking ties by
 wire count and then crossing count. This ranking is independent of the PPO reward.
 
+If PPO finishes its budget without a verified layout, NanoPlaceR tries a bounded beam search on the same grid.
+It keeps several promising partial placements at each step and verifies the winning sequence before export.
+This adds at most one search attempt per requested training step, up to 50,000 attempts. Search attempts do
+not train the agent or change its checkpoint. The GUI labels these solutions separately. For PPO-only experiments,
+use `--no-beam-search` or `beam_search=False` in Python.
+
 ### Layouts and training files
 
 Runs save layouts in `layouts/`, agents in `models/` and scalar metrics in `tensorboard/`. To view the metrics,
@@ -261,10 +267,10 @@ resolved runtime dependencies, including transitive dependencies, with `pip-audi
 
 ### Search-performance experiments
 
-The environment places a gate only after finding routes to all inputs. For 2DDWave, the output mask includes
-reachable border positions even when the source lies on row or column zero. Each policy request recomputes
-the action mask. The first routing attempt can reuse its count of allowed positions to avoid scanning the same
-placement twice. This preserves rewards, observations and routing order. Paths are recomputed as the layout changes.
+NanoPlaceR tries up to 16 destinations per gate before restarting an episode. It checks that a fanout
+can feed both branches, allowing wire crossings and accounting for when adjacent gates become placeable.
+On 2DDWave, after 128 episodes without improving the placement count, the starting coordinate limit
+switches between 8 and 4. Each region grows toward the full grid over the course of the episode.
 
 When the first input route blocks the second, `routing_fallback=True` in Python or `--routing-fallback` on the CLI
 retries the inputs in reverse order. Extra attempts can cost time and may yield no improvement. This experiment

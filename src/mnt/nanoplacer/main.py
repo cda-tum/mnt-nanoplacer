@@ -16,6 +16,7 @@ from stable_baselines3.common.utils import get_latest_run_id
 from tensorboardX import SummaryWriter
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
+from mnt.nanoplacer.placement_envs.recovery import recover_layout
 from mnt.nanoplacer.placement_envs.utils import layout_dimensions
 from mnt.nanoplacer.placement_envs.utils.placement_utils import recommended_timesteps
 
@@ -69,6 +70,8 @@ def create_layout(
     *,
     seed: int | None = None,
     routing_fallback: bool = False,
+    beam_search: bool = True,
+    on_search: Callable[[int], bool] | None = None,
     on_best: Callable[[NanoPlacementEnv], None] | None = None,
     on_target: Callable[[NanoPlacementEnv], None] | None = None,
     callback: BaseCallback | None = None,
@@ -81,6 +84,9 @@ def create_layout(
     The on_target callback receives the verified reported grid before optimization.
     The optional routing fallback retries both inputs in reverse order when only
     the second route fails. It uses a separate checkpoint.
+    If training exhausts its budget without a verified solution, a bounded
+    beam search can recover a layout independently of the saved policy.
+    Return False from on_search to cancel the search.
     """
     if time_steps is not None and (type(time_steps) is not int or time_steps <= 0):
         msg = "Timesteps must be a positive integer or None for an automatic budget"
@@ -142,6 +148,7 @@ def create_layout(
             model.set_random_seed(seed)
         reset_num_timesteps = False
 
+    initial_step = 0 if reset_num_timesteps else model.num_timesteps
     if stop_on_solution:
         stop_callback = ConvertCallback(lambda _locals, _globals: not env.verified_solution)
         callback = CallbackList([callback, stop_callback]) if callback is not None else stop_callback
@@ -163,6 +170,12 @@ def create_layout(
         )
 
     _save_checkpoint(model, model_path)
+    if beam_search and not env.verified_solution and model.num_timesteps - initial_step >= time_steps:
+        if verbose:
+            print("PPO finished without a verified layout. Trying bounded beam search.")
+        recover_layout(env, seed, min(time_steps, 50_000), on_search)
+        if verbose:
+            print(f"Beam search tried {env.search_steps} placements. Verified layout: {env.verified_solution}")
 
 
 def start() -> None:
@@ -257,6 +270,12 @@ def start() -> None:
         action="store_true",
         help="Experimentally retry blocked two-input routes in reverse order; use a separate checkpoint.",
     )
+    parser.add_argument(
+        "--no-beam-search",
+        action="store_false",
+        dest="beam_search",
+        help="Skip the bounded search after unsuccessful training.",
+    )
     parser.add_argument("--seed", type=int, help="Random seed for training and checkpoint resumption.")
     parser.add_argument(
         "--stop-on-solution",
@@ -281,6 +300,7 @@ def start() -> None:
         verbose=args.verbose,
         optimize=args.optimize,
         routing_fallback=args.routing_fallback,
+        beam_search=args.beam_search,
         seed=args.seed,
         stop_on_solution=args.stop_on_solution,
     )
