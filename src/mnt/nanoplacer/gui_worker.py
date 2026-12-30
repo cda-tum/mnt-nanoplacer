@@ -239,7 +239,16 @@ class _Progress(BaseCallback):
                 # Optional statistics must not prevent saving the verified layout.
                 traceback.print_exc()
         if analysis is not None:
+            if "sidbs" in env.best_metrics:
+                analysis["sidbs"] = env.best_metrics["sidbs"]
             preview["metadata"]["layout_analysis"] = analysis
+        if verified:
+            output = self.run_dir / "layouts"
+            output.mkdir(exist_ok=True)
+            temporary = output / "layout.tmp.fgl"
+            layout_io.write_fgl_layout(env.layout, str(temporary))
+            temporary.replace(output / "layout.fgl")
+        preview["revision"] = self.status["preview_revision"] + 1
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -255,12 +264,6 @@ class _Progress(BaseCallback):
             else:
                 # ponytail: immutable bounded milestones; the live preview still retains every new best.
                 self.status["replay_truncated"] = True
-        if verified:
-            output = self.run_dir / "layouts"
-            output.mkdir(exist_ok=True)
-            temporary = output / "layout.tmp.fgl"
-            layout_io.write_fgl_layout(env.layout, str(temporary))
-            temporary.replace(output / "layout.fgl")
         self.status.update(
             best_placed=env.max_placed_nodes,
             total_nodes=len(env.actions),
@@ -269,12 +272,13 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
             reported_dimensions=env.reported_dimensions,
             target_reproduced=env.target_reproduced,
             target_equivalent=env.target_equivalent,
-            preview_revision=self.status["preview_revision"] + 1,
+            preview_revision=preview["revision"],
         )
         if verified and self.status["first_solution_timestep"] is None:
             self.status.update(
@@ -374,10 +378,11 @@ def run_worker(run_dir: Path) -> int:
         checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
         if checkpoint is not None:
             progress.checkpoint_saved(checkpoint, "final")
-        progress.status["status"] = "cancelled" if progress.cancelled else "completed"
+        cancelled = progress.cancelled or (run_dir / "cancel").exists()
+        progress.status["status"] = "cancelled" if cancelled else "completed"
         progress.status["stop_reason"] = (
             "cancelled"
-            if progress.cancelled
+            if cancelled
             else "solution"
             if config.get("stop_on_solution") and progress.status["verified_solution"]
             else "budget"

@@ -158,19 +158,44 @@ def _checkpoint_warnings(model: Path, config: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def _files(run_dir: Path) -> list[Path]:
+def _layout_incomplete(run_dir: Path) -> bool:
+    layouts = run_dir / "layouts"
+    return not layouts.is_symlink() and any(layouts.glob(".layout-*.pending"))
+
+
+def _preview(run_dir: Path, state: dict[str, Any], frame: int | None = None) -> dict[str, Any]:
+    # The worker may stop after writing a preview or replay frame, before publishing its status.
+    if frame is not None:
+        count = state.get("replay_count", 128)  # Legacy recordings may lack a count.
+        replay = run_dir / "replay"
+        if replay.is_symlink() or not isinstance(count, int) or frame >= count:
+            return {}
+        return _read_json(replay / f"{frame}.json")
+    preview = _read_json(run_dir / "preview.json")
+    revision = preview.get("revision")
+    return preview if revision is None or revision == state.get("preview_revision") else {}
+
+
+def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
     if run_dir.is_symlink():
         return []
+    # A locked drawing can survive a failed Bestagon export. Only serve the latest verified pair.
+    metrics = state.get("best_metrics")
+    mapped = isinstance(metrics, dict) and "sidbs" in metrics
+    sidb_dot = state.get("sidb_dot")
+    folders = ("models",) if _layout_incomplete(run_dir) else ("layouts", "models")
     return sorted(
         path
-        for folder in ("layouts", "models")
+        for folder in folders
         if not (run_dir / folder).is_symlink()
         for path in (run_dir / folder).glob("*")
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
         and path.name != "plane.fgl"  # Legacy reference, never an agent placement.
-        and path.suffix in {".fgl", ".svg", ".dot", ".zip"}
+        and (not sidb_dot or not path.stem.endswith("_ROW_sidb") or path.with_suffix(".dot").name == sidb_dot)
+        and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))
+        and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
     )
 
 
@@ -244,6 +269,8 @@ class Runs:
         return max(models, key=lambda path: path.stat().st_mtime, default=None)
 
     def state(self, run_dir: Path, *, include_log: bool = True) -> dict[str, Any]:
+        # Sample the process first so an exit can never pair a stale status with final files.
+        alive = self.active(run_dir)
         config = _read_json(run_dir / "config.json")
         state = {
             "status": "starting",
@@ -265,7 +292,6 @@ class Runs:
             state.get("verified_solution", state["solution_found"] and state["equivalent"] in {"STRONG", "WEAK"})
         )
         state["solution_found"] = state["verified_solution"]
-        alive = self.active(run_dir)
         cancelling = (run_dir / "cancel").exists()
         if alive and cancelling:
             state["status"] = "cancelling"
@@ -276,15 +302,18 @@ class Runs:
         # A worker may publish its final state just before exiting; keep starts locked until it exits.
         if alive and state["status"] in FINISHED:
             state["status"] = "cancelling" if cancelling else "running"
+        if state["status"] in {"failed", "cancelled"} and _layout_incomplete(run_dir):
+            state["error"] = "Layout save interrupted. Incomplete layout files are unavailable."
+        artifacts = [] if alive else _files(run_dir, state)
         state.update(
             id=run_dir.name,
             config=config,
             manifest=_read_json(run_dir / "manifest.json"),
             checkpoint_available=not alive and self.saved_model({**config, "resume_run_id": run_dir.name}) is not None,
             files=[
-                {"name": path.name, "size": path.stat().st_size, "url": f"/api/files/{run_dir.name}/{path.name}"}
-                for path in _files(run_dir)
-                if path.stat().st_size > 0 and not alive
+                {"name": path.name, "size": size, "url": f"/api/files/{run_dir.name}/{path.name}"}
+                for path in artifacts
+                if (size := path.stat().st_size) > 0
             ],
         )
         if include_log:
@@ -690,12 +719,8 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
                 return jsonify(error="Select a recorded replay frame between 0 and 127."), 400
             if run_dir is None:
                 data = {}
-            elif frame is not None:
-                data = (
-                    {} if (run_dir / "replay").is_symlink() else _read_json(run_dir / "replay" / f"{int(frame)}.json")
-                )
             else:
-                data = _read_json(run_dir / "preview.json")
+                data = _preview(run_dir, _read_json(run_dir / "status.json"), int(frame) if frame else None)
             return jsonify(data) if data else (jsonify(error="No placement preview yet."), 404)
 
     @app.get("/api/export/<run_id>/<kind>")
@@ -732,10 +757,10 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
                 for name, value in metadata.items():
                     archive.writestr(f"{name}.json", json.dumps(value, indent=2))
                 archive.writestr("rewards.csv", rewards)
-                preview_data = _read_json(run_dir / "preview.json")
+                preview_data = _preview(run_dir, state)
                 if preview_data:
                     archive.writestr("preview.json", json.dumps(preview_data))
-                for path in _files(run_dir):
+                for path in _files(run_dir, state):
                     archive.write(path, path.relative_to(run_dir))
             archive_stream.seek(0)
             response = send_file(
@@ -753,10 +778,9 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
     @app.get("/api/files/<run_id>/<filename>")
     def download(run_id: str, filename: str):
         with runs.lock:
-            run_dir = runs.directory / run_id
-            active = run_dir == runs.current and runs.process is not None and runs.process.poll() is None
-            if _valid_id(run_id) and not active:
-                for path in _files(run_dir):
+            run_dir = runs.run_directory(run_id)
+            if not runs.active(run_dir):
+                for path in _files(run_dir, _read_json(run_dir / "status.json")):
                     if path.name == filename:
                         return send_file(path, as_attachment=True, download_name=path.name)
         return jsonify(error="Run artifact not found."), 404

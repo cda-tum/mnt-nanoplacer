@@ -690,6 +690,9 @@
     byId("analysis-rules").textContent = pair(stats.rule_errors, stats.rule_warnings);
     byId("analysis-mix").textContent = Object.entries(stats.gate_counts)
       .sort((a, b) => b[1] - a[1]).map(([gate, n]) => gate + "\u00a0×\u00a0" + count(n)).join(" · ") || "—";
+    const sidbs = byId("analysis-sidbs");
+    sidbs.hidden = run.config.technology !== "SiDB";
+    sidbs.textContent = stats.sidbs == null ? "Bestagon mapping unavailable" : "Bestagon · " + count(stats.sidbs) + " SiDBs";
     byId("analysis-note").textContent = stats.critical_path == null
       ? "Timing requires complete output paths and a layout free of design rule errors."
       : "The critical path counts gates, wires and terminals along the longest output path.";

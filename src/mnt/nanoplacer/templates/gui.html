@@ -54,7 +54,7 @@
                 <div class="field"><label for="technology">Technology</label><select id="technology" name="technology" required></select></div>
                 <div class="field"><label for="clocking-scheme">Clocking</label><select id="clocking-scheme" name="clocking_scheme" required></select></div>
               </div>
-              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training, then maps the result to a hexagonal SiDB layout.</p>
+              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training. Download the hexagonal gate layout (DOT) and its Bestagon cell mapping (SVG and SiQAD).</p>
 
               <div class="form-section">
                 <div class="section-label"><span>Layout dimensions</span><span id="tile-count" class="mini-badge">— tiles</span></div>
@@ -140,7 +140,7 @@
             <div class="preview-footer"><p id="canvas-detail" role="status" aria-live="polite">Gate-level preview · read-only</p><span id="preview-dimensions">—</span></div>
             <div class="canvas-legend" id="canvas-help"><span><i class="legend-line"></i> Ground layer</span><span><i class="legend-line upper"></i> Upper layer</span><span class="canvas-instructions">Drag to pan · scroll to zoom · arrow keys to pan · 0 to fit · click a tile for details</span></div>
             <section id="layout-analysis" aria-labelledby="analysis-heading" hidden>
-              <div class="analysis-heading"><h3 id="analysis-heading">Layout statistics</h3></div>
+              <div class="analysis-heading"><h3 id="analysis-heading">Layout statistics</h3><span id="analysis-sidbs" hidden></span></div>
               <dl class="quality-metrics">
                 <div><dt>Critical path</dt><dd id="analysis-path"></dd></div>
                 <div><dt>Cycles per result</dt><dd id="analysis-cycles"></dd></div>
