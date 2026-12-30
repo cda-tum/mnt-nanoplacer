@@ -271,7 +271,7 @@ const byId = id => {
 const controls = {byId, activeStates: new Set(["running"]), activeRun: {id: "live", status: "running", config: {function: "mux21", seed: 42}},
   run: {id: "history", status: "completed"}, selectedRunId: "history", batch: {remaining: 2}, fields: {},
   catalog: {}, statusReady: true, pending: false, cancelling: false, resume: {checked: false}, resumeChecking: false,
-  resumeRunId: null, automaticSteps: {checked: true}, automaticBudgetResolved: true, gridTooSmall: () => false};
+  resumeRunId: null, loadingRunId: null, circuitError: null, seedCount: {value: 1}, automaticSteps: {checked: true}, automaticBudgetResolved: true, gridTooSmall: () => false};
 vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
 assert.equal(controls.fields.disabled, true);
 assert.equal(byId("start-button").disabled, true);
@@ -285,6 +285,22 @@ vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
 assert.equal(byId("start-button").disabled, true);
 assert.equal(byId("cancel-button").hidden, false);
 console.log("PASS seed handoff: pending seeds retain the active experiment lock");
+controls.batch = {id: "other-series", remaining: 0};
+controls.run.checkpoint_available = true;
+controls.loadingRunId = "next-run";
+vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
+assert.equal(byId("batch-summary").hidden, true);
+for (const id of ["start-button", "repeat-settings", "continue-run"]) assert.equal(byId(id).disabled, true);
+controls.loadingRunId = null;
+controls.batch = null;
+controls.resume.checked = true;
+controls.resumeRunId = "history";
+controls.canResume = false;
+controls.circuit = {value: "mux21"};
+vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
+assert.equal(byId("start-button").disabled, true);
+assert.equal(byId("start-button").textContent, "Resume mux21");
+console.log("PASS incompatible checkpoint: disable resume for the selected circuit");
 
 const runRenderer = source.slice(source.indexOf("  function renderRun("), source.indexOf("  async function refreshHistory("));
 const qualityFields = ["quality-dimensions", "quality-area", "quality-wires", "quality-first"];
@@ -305,7 +321,7 @@ console.log("PASS empty current run: historical quality metrics and download lin
   const resumeCheck = source.slice(source.indexOf("  function checkResume("), source.indexOf("  function updateDisabled("));
   const jobs = [], requests = [];
   const state = {byId, resume: {checked: true}, resumeRunId: null, resumeEpoch: 0, resumeKey: null, resumeTimer: null,
-    canResume: false, resumeChecking: false, config: () => ({seed_count: 1}), updateDisabled() {},
+    canResume: false, resumeChecking: false, config: () => ({seed_count: 1, time_steps: 200, layout_width: 4, layout_height: 3}), updateDisabled() {},
     api: () => new Promise(resolve => requests.push(resolve)),
     window: {setTimeout(callback) { jobs.push(callback); return jobs.length; }, clearTimeout() {}},
   };
@@ -323,11 +339,19 @@ console.log("PASS empty current run: historical quality metrics and download lin
   assert.equal(state.resume.disabled, false);
   assert.equal(state.resume.checked, true);
   assert.match(byId("resume-hint").textContent, /Compatible saved checkpoint/);
+  state.checkResume(true);
+  const interrupted = jobs.shift()();
+  requests[2]({can_resume: false, reason: "Incompatible settings."});
+  await interrupted;
+  assert.equal(state.resume.checked, true, "Resume intent survives an incompatible edit.");
+  assert.equal(state.resume.disabled, false);
   state.resumeRunId = "exact-source";
+  byId("advanced-settings").open = false;
   state.checkResume(true);
   const missing = jobs.shift()();
-  requests[2]({can_resume: false, reason: "The selected checkpoint is unavailable."});
+  requests[3]({can_resume: false, reason: "The selected checkpoint is unavailable."});
   await missing;
+  assert.equal(byId("advanced-settings").open, true, "Show the reason when the pinned source is unavailable.");
   assert.equal(state.resume.checked, true, "An unavailable explicit source must not silently become a fresh run.");
   assert.equal(state.resume.disabled, false, "The user can still intentionally deselect resume.");
   console.log("PASS compatible resume: stale same-settings checks cannot overwrite the completed run's checkpoint");
@@ -337,7 +361,7 @@ console.log("PASS empty current run: historical quality metrics and download lin
   const budgetCode = source.slice(source.indexOf("  function gridTooSmall("), source.indexOf("  function updateSettings("));
   const settingsCode = source.slice(source.indexOf("  function updateSettings("), source.indexOf("  function checkResume("));
   const restoreCode = source.slice(source.indexOf("  function restoreConfig("), source.indexOf("  const count ="));
-  const toggleCode = source.slice(source.indexOf('  automaticSteps.addEventListener("change"'), source.indexOf("  for (const element of [circuit"));
+  const toggleCode = source.slice(source.indexOf('  automaticSteps.addEventListener("change"'), source.indexOf('  resume.addEventListener("change"'));
   const requests = [], handlers = {};
   const state = {
     byId, count: String, benchmark: {value: "collection"}, circuit: {value: "small"},
@@ -346,7 +370,7 @@ console.log("PASS empty current run: historical quality metrics and download lin
     savedBudgetKey: null, automaticBudgetResolved: false,
     technology: {}, clocking: {}, minimum: {}, width: {value: 20}, height: {value: 20, setCustomValidity() {}},
     seed: {value: 42, setCustomValidity() {}}, seedCount: {value: 1}, stopOnSolution: {}, optimize: {}, resume: {checked: false},
-    activeStates: new Set(["running"]), activeRun: null, run: null, batch: null, selectedRunId: null,
+    activeStates: new Set(["running"]), activeRun: null, run: null, batch: null, selectedRunId: null, loadingRunId: null,
     fields: {}, catalog: {limits: {max_tiles: 16384}}, statusReady: true, pending: false, cancelling: false, resumeChecking: false, resumeRunId: null,
     numbers: {format: String}, preset: () => null, checkResume() {}, renderComparison() {},
     api: path => new Promise((resolve, reject) => requests.push({path, resolve, reject})),

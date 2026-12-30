@@ -35,6 +35,7 @@ def test_start_stop_and_export(page, live_url):
     page.locator("#function").select_option("mux21")
     page.locator("#automatic-time-steps").uncheck()
     page.locator("#time-steps").fill("1000000")
+    page.locator("#advanced-settings > summary").click()
     page.locator("#optimize").uncheck()
     page.locator("#start-button").click()
     page.wait_for_function(
@@ -43,6 +44,7 @@ def test_start_stop_and_export(page, live_url):
     )
     page.locator("#cancel-button").click()
     expect(page.locator("#run-status")).to_have_attribute("data-state", "cancelled", timeout=30_000)
+    page.locator("#artifacts > summary").click()
     with page.expect_download() as download:
         page.locator("#export-experiment").click()
     with ZipFile(download.value.path()) as archive:
