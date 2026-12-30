@@ -379,7 +379,13 @@ def test_gui_history_survives_restart_without_starting_work(local_gui) -> None:
     run = client.post("/api/start", json={}).get_json()["run"]
     runs = app.extensions["nanoplacer_runs"]
     directory = runs.current
-    (directory / "status.json").write_text(json.dumps({"status": "completed", "verified_solution": True}))
+    # Preview builds also recorded a separate reference. Only offer the agent's layout.
+    (directory / "config.json").write_text(json.dumps({**run["config"], "plane_baseline": True}))
+    (directory / "layouts").mkdir()
+    (directory / "layouts/plane.fgl").write_text("reference")
+    (directory / "layouts/layout.fgl").write_text("agent")
+    status = {"status": "completed", "verified_solution": True, "plane_baseline": {"area": 18}}
+    (directory / "status.json").write_text(json.dumps(status))
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3}))
     process.poll.return_value = 0
     restored = gui.create_app(runs.directory).test_client()
@@ -387,6 +393,9 @@ def test_gui_history_survives_restart_without_starting_work(local_gui) -> None:
     history = restored.get("/api/runs").get_json()
     assert history["active_run_id"] is None
     assert history["runs"][0]["id"] == run["id"]
+    assert history["runs"][0]["config"] == run["config"]
+    assert "plane_baseline" not in history["runs"][0]
+    assert [file["name"] for file in history["runs"][0]["files"]] == ["layout.fgl"]
     assert "log" not in history["runs"][0]
     assert restored.get(f"/api/runs/{run['id']}").get_json()["run"]["verified_solution"] is True
     assert restored.get(f"/api/preview?run_id={run['id']}").get_json()["width"] == 4

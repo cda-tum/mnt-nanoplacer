@@ -102,7 +102,12 @@ def _read_json(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    # Older runs recorded this option even when disabled. Ignore it only on disk reads.
+    if path.name in {"config.json", "status.json"}:
+        data.pop("plane_baseline", None)
+    return data
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -164,6 +169,7 @@ def _files(run_dir: Path) -> list[Path]:
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
+        and path.name != "plane.fgl"  # Legacy reference, never an agent placement.
         and path.suffix in {".fgl", ".svg", ".dot", ".zip"}
     )
 
