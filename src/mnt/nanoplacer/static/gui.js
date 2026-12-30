@@ -145,14 +145,6 @@
     byId("technology-hint").hidden = !sidb;
     optimize.disabled = clocking.value !== "2DDWave";
     if (optimize.disabled) optimize.checked = false;
-    const plane = byId("plane-baseline");
-    const planeError = clocking.value !== "2DDWave" ? "PLANE requires 2DDWave clocking."
-      : circuitError ? "PLANE requires a supported input network." : circuitInfo?.plane_error;
-    plane.disabled = !circuitInfo || Boolean(planeError);
-    if (planeError) plane.checked = false;
-    byId("plane-hint").textContent = planeError || (circuitInfo
-      ? "Build a crossing-free reference on its own 2DDWave grid after training."
-      : "Checking the input network for PLANE…");
 
     const dimensions = preset();
     minimum.disabled = !dimensions;
@@ -249,7 +241,6 @@
     seedCount.value = config.seed_count ?? 1;
     stopOnSolution.checked = Boolean(config.stop_on_solution);
     optimize.checked = Boolean(config.optimize);
-    byId("plane-baseline").checked = Boolean(config.plane_baseline);
     resume.checked = Boolean(config.resume);
     resumeRunId = config.resume_run_id || null;
     updateSettings();
@@ -269,7 +260,6 @@
       seed_count: Number(seedCount.value),
       stop_on_solution: stopOnSolution.checked,
       optimize: optimize.checked,
-      plane_baseline: byId("plane-baseline").checked,
       minimal_layout_dimension: minimum.checked,
       resume: resume.checked,
       resume_run_id: resumeRunId,
@@ -354,7 +344,6 @@
     drawReward();
     renderLearning();
     renderTarget();
-    renderPlane();
     if (!run) {
       if (seenRunId !== null) {
         seenRunId = null;
@@ -441,28 +430,6 @@
     byId("replay-play").disabled = frames < 2;
     byId("replay-live").textContent = active ? "Live" : "Latest";
     loadPreview();
-  }
-
-  function renderPlane() {
-    const plane = run?.plane_baseline;
-    byId("plane-result").hidden = !plane;
-    if (!plane) return;
-    const comparison = byId("plane-comparison");
-    byId("plane-metrics").hidden = Boolean(plane.error);
-    if (plane.error) {
-      comparison.textContent = plane.error;
-      return;
-    }
-    byId("plane-dimensions").textContent = `${plane.width} × ${plane.height}`;
-    byId("plane-area").textContent = count(plane.area);
-    byId("plane-wires").textContent = `${count(plane.wires)} / ${count(plane.crossings)}`;
-    byId("plane-equivalence").textContent = plane.equivalent === "STRONG" ? "Strong" : "Weak (timing differs)";
-    const delta = run.best_metrics?.area - plane.area;
-    const area = !run.verified_solution || !Number.isFinite(delta) ? "No verified agent layout to compare."
-      : delta === 0 ? "Both layouts use the same area."
-      : `NanoPlaceR uses ${count(Math.abs(delta))} ${delta < 0 ? "fewer" : "more"} ${Math.abs(delta) === 1 ? "tile" : "tiles"} than PLANE.`;
-    const copies = plane.extra_inputs ? ` Tie ${count(plane.extra_inputs)} extra input ${plane.extra_inputs === 1 ? "copy" : "copies"} to the original signals.` : "";
-    comparison.textContent = area + " PLANE uses its own grid without post-layout optimization." + copies;
   }
 
   function renderTarget() {
@@ -723,9 +690,6 @@
     byId("analysis-rules").textContent = pair(stats.rule_errors, stats.rule_warnings);
     byId("analysis-mix").textContent = Object.entries(stats.gate_counts)
       .sort((a, b) => b[1] - a[1]).map(([gate, n]) => gate + "\u00a0×\u00a0" + count(n)).join(" · ") || "—";
-    const sidbs = byId("analysis-sidbs");
-    sidbs.hidden = run.config.technology !== "SiDB";
-    sidbs.textContent = stats.sidbs == null ? "Bestagon mapping unavailable" : "Bestagon · " + count(stats.sidbs) + " SiDBs";
     byId("analysis-note").textContent = stats.critical_path == null
       ? "Timing requires complete output paths and a layout free of design rule errors."
       : "The critical path counts gates, wires and terminals along the longest output path.";
@@ -925,7 +889,7 @@
     if (automaticSteps.checked && circuitInfo) steps.value = circuitInfo.recommended_timesteps;
     updateSettings();
   });
-  for (const element of [circuit, clocking, technology, minimum, optimize, byId("plane-baseline"), stopOnSolution, resume]) element.addEventListener("change", updateSettings);
+  for (const element of [circuit, clocking, technology, minimum, optimize, stopOnSolution, resume]) element.addEventListener("change", updateSettings);
   for (const element of [width, height, steps, seed, seedCount]) element.addEventListener("input", updateSettings);
   byId("run-history").addEventListener("change", event => selectRun(event.target.value));
   byId("matching-runs").addEventListener("change", renderComparison);

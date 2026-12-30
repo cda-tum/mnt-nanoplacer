@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 from mnt.pyfiction import layouts
-from mnt.pyfiction.verification import eq_type, equivalence_checking, gate_level_drvs
 from sb3_contrib import MaskablePPO
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
@@ -56,68 +55,13 @@ def test_preview_preserves_native_layers_edges_and_clocks(clocking_scheme: str) 
         assert cell["phase"] == layout.get_clock_number((cell["x"], cell["y"], cell["z"])) + 1
 
 
-def test_locked_sidb_exports_preserve_the_verified_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    progress = gui_worker._Progress(tmp_path)
-    env = NanoPlacementEnv(technology="SiDB", verbose=0, on_best=progress.best)
-    # Block the second replacement and simulate a locked first drawing during cleanup.
-    outputs = tmp_path / "layouts"
-    replace, unlink = Path.replace, Path.unlink
-
-    def locked_sqd(path, target):
-        if target.absolute() == outputs / "mux21_ROW_sidb.sqd":
-            raise PermissionError
-        return replace(path, target)
-
-    def locked_svg(path, **kwargs):
-        if path.absolute() == outputs / "mux21_ROW_sidb.svg":
-            raise PermissionError
-        unlink(path, **kwargs)
-
-    monkeypatch.setattr(Path, "replace", locked_sqd)
-    monkeypatch.setattr(Path, "unlink", locked_svg)
-    for action in (3, 6, 0, 1, 7, 2, 5, 8, 11):
-        env.step(action)
-    assert progress.status["verified_solution"]
-    assert "sidbs" not in progress.status["best_metrics"]
-    assert (outputs / "layout.fgl").is_file()
-    assert (outputs / "mux21_ROW_sidb.dot").is_file()
-
-    # With the old drawing still locked, the next export must use a separate name.
-    env.save_layout()
-    progress.best(env)
-    assert progress.status["sidb_dot"] == "mux21_2_ROW_sidb.dot"
-    assert (outputs / "mux21_2_ROW_sidb.sqd").is_file()
-    assert progress.status["best_metrics"]["sidbs"] > 0
-
-
-def test_plane_reference_preserves_duplicated_input_mapping(tmp_path: Path) -> None:
-    network = NanoPlacementEnv(function="xor2").network
-    reference = gui_worker.plane_baseline(network, tmp_path)
-    layout = layouts.io.read_fgl_layout(str(tmp_path / "plane.fgl"))
-    assert reference["extra_inputs"] == layout.num_pis() - network.num_pis() == 1
-    assert layout.get_layout_name().startswith("[PLANE copies]")
-    names = [network.get_name(pin) for pin in network.pis()]
-    labels = [layout.get_input_name(i) for i in range(layout.num_pis())]
-    assert any(label.endswith("#P2") for label in labels)
-    mapping = [names.index(label.partition("#P")[0]) for label in labels]
-    assert equivalence_checking(network, layout, input_mapping=mapping) == eq_type.STRONG
-    assert layout.num_crossings() == gate_level_drvs(layout)[1] == 0
-
-
 @pytest.mark.parametrize("complete", [False, True])
 def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    config = CONFIG | {"resume": True, "technology": "QCA", "plane_baseline": True}
+    config = CONFIG | {"resume": True, "technology": "QCA"}
     (tmp_path / "config.json").write_text(json.dumps(config))
-    baseline = gui_worker.plane_baseline
-
-    def compare(network, directory):
-        assert json.loads((tmp_path / "status.json").read_text())["status"] == "running"
-        monkeypatch.setattr(gui_worker, "monotonic", lambda: 25.0)
-        return baseline(network, directory)
 
     def place_known_actions(**kwargs) -> None:
         assert kwargs["reset_model"] is False
@@ -140,15 +84,11 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
         assert env.current_node == 0
         assert json.loads((tmp_path / "status.json").read_text())["status"] == "running"
         wrapped.close()
-        monkeypatch.setattr(gui_worker, "monotonic", lambda: 15.0)
 
-    monkeypatch.setattr(gui_worker, "monotonic", lambda: 10.0)
-    monkeypatch.setattr(gui_worker, "plane_baseline", compare)
     monkeypatch.setattr(gui_worker, "create_layout", place_known_actions)
     assert gui_worker.run_worker(tmp_path) == 0
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["status"] == "completed"
-    assert status["elapsed"] == 5.0  # PLANE runs after the training timer stops.
     assert status["timesteps"] == (9 if complete else 2)
     assert status["episodes"] == 1
     assert status["best_placed"] == (9 if complete else 1)
@@ -164,8 +104,6 @@ def test_worker_reports_run_relative_progress_and_keeps_best_after_reset(
     assert status["mean_reward"] is None  # Unmonitored test environments have no episode-return data.
     assert status["reward_window"] == 0
     assert status["reward_history"] == []
-    assert status["plane_baseline"]["equivalent"] == "STRONG"
-    assert (tmp_path / "layouts/plane.fgl").is_file()
     assert status["replay_count"] == (9 if complete else 1)
     assert status["stop_reason"] == "budget"
     if complete:
@@ -201,7 +139,6 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
         actions=[0, 1],
         verified_solution=False,
         equivalent="NO",
-        sidb_dot=None,
         best_metrics={"width": 2, "height": 1, "area": 2, "wires": 0, "crossings": 0},
         first_solution_time=None,
         reported_dimensions=None,
@@ -246,7 +183,7 @@ def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config.json").write_text(json.dumps(CONFIG | {"plane_baseline": True}))
+    (tmp_path / "config.json").write_text(json.dumps(CONFIG))
     (tmp_path / "cancel").touch()
 
     def small_model(*args, **kwargs):
@@ -256,7 +193,6 @@ def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
     assert gui_worker.run_worker(tmp_path) == 0
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["status"] == "cancelled"
-    assert "plane_baseline" not in status
     assert status["timesteps"] == 1
     assert status["solution_found"] is False
     assert status["mean_reward"] is None  # A partial episode is not a completed return.

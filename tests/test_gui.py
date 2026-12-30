@@ -15,14 +15,13 @@ import pytest
 pytest.importorskip("flask")
 
 from mnt.nanoplacer import gui
-from mnt.nanoplacer.gui_worker import _Progress, circuit_counts
-from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
+from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
 
 
 @pytest.fixture
 def local_gui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Lifecycle checks mock the training process; sizing isolation is exercised separately below.
-    monkeypatch.setattr(gui, "circuit_info", circuit_counts)
+    monkeypatch.setattr(gui, "placement_node_count", placement_node_count)
     app = gui.create_app(tmp_path / "runs")
     app.config["TESTING"] = True
     process = Mock()
@@ -78,7 +77,6 @@ def test_gui_assets_catalog_and_local_request_protection(local_gui) -> None:
         {"seed_count": 2, "resume": True},
         {"stop_on_solution": "yes"},
         {"optimize": "yes"},
-        {"plane_baseline": 1},
         {"resume": 1},
         {"resume_run_id": "../private"},
         {"resume_run_id": 123},
@@ -105,10 +103,7 @@ def test_gui_circuit_budget_matches_training_nodes(local_gui, benchmark, functio
     app, client, _, _ = local_gui
     response = client.get("/api/circuit", query_string={"benchmark": benchmark, "function": function})
     assert response.status_code == 200
-    info = response.get_json()
-    assert info["placement_nodes"] == nodes
-    assert info["recommended_timesteps"] == steps
-    assert info["plane_error"] is None
+    assert response.get_json() == {"placement_nodes": nodes, "recommended_timesteps": steps}
     run = client.post("/api/start", json={"benchmark": benchmark, "function": function}).get_json()["run"]
     assert run["config"]["time_steps"] == steps
     assert run["config"]["automatic_time_steps"] is True
@@ -116,48 +111,27 @@ def test_gui_circuit_budget_matches_training_nodes(local_gui, benchmark, functio
     assert saved["time_steps"] == steps
 
 
-def test_plane_checks_network_size_before_launch(local_gui) -> None:
-    _, client, _, launch = local_gui
-    query = {"benchmark": "fontes18", "function": "parity"}
-    info = client.get("/api/circuit", query_string=query).get_json()
-    assert info["placement_nodes"] == 150
-    assert info["network_nodes"] == 151
-    assert "151 network nodes" in info["plane_error"]
-    config = {**query, "minimal_layout_dimension": False, "layout_width": 20, "layout_height": 20, "time_steps": 1}
-    response = client.post("/api/start", json={**config, "plane_baseline": True})
-    assert response.status_code == 400
-    assert response.get_json()["error"] == info["plane_error"]
-    launch.assert_not_called()
-    assert client.post("/api/start", json=config).status_code == 200
-
-
 @pytest.mark.parametrize("query", [{}, {"benchmark": "../secret", "function": "mux21"}])
 def test_gui_circuit_details_reject_unbundled_paths(local_gui, monkeypatch, query) -> None:
     _, client, _, _ = local_gui
     count = Mock()
-    monkeypatch.setattr(gui, "circuit_info", count)
+    monkeypatch.setattr(gui, "placement_node_count", count)
     assert client.get("/api/circuit", query_string=query).status_code == 400
     count.assert_not_called()
 
 
 def test_gui_sizing_uses_a_real_worker_and_caches_the_result(tmp_path, monkeypatch) -> None:
-    gui.circuit_info.cache_clear()
+    gui.placement_node_count.cache_clear()
     app = gui.create_app(tmp_path / "runs")
     with app.test_client() as client:
         response = client.get("/api/circuit?benchmark=trindade16&function=mux21")
         assert response.status_code == 200
-        assert response.get_json() == {
-            "placement_nodes": 9,
-            "network_nodes": 10,
-            "outputs": 1,
-            "recommended_timesteps": 10000,
-            "plane_error": None,
-        }
+        assert response.get_json() == {"placement_nodes": 9, "recommended_timesteps": 10000}
         launch = Mock(side_effect=AssertionError("A cached circuit must not launch another worker"))
         monkeypatch.setattr(gui, "get_context", launch)
         assert client.get("/api/circuit?benchmark=trindade16&function=mux21").get_json() == response.get_json()
         launch.assert_not_called()
-    gui.circuit_info.cache_clear()
+    gui.placement_node_count.cache_clear()
 
 
 def test_gui_reports_unsupported_constants_before_launching_training(tmp_path, monkeypatch) -> None:
@@ -183,7 +157,7 @@ def test_gui_reports_unsupported_constants_before_launching_training(tmp_path, m
 
 
 def test_slow_circuit_sizing_does_not_block_status_or_cancel(tmp_path, monkeypatch) -> None:
-    gui.circuit_info.cache_clear()
+    gui.placement_node_count.cache_clear()
     app = gui.create_app(tmp_path / "runs")
     started = threading.Event()
     responses = []
@@ -242,7 +216,7 @@ def test_gui_preserves_explicit_and_recorded_budgets(local_gui, monkeypatch, fla
     recorded.pop("automatic_time_steps")
     (directory / "config.json").write_text(json.dumps(recorded))
     count = Mock(side_effect=AssertionError("History must not reparse circuits or recalculate budgets"))
-    monkeypatch.setattr(gui, "circuit_info", count)
+    monkeypatch.setattr(gui, "placement_node_count", count)
     history = client.get(f"/api/runs/{run['id']}").get_json()["run"]
     assert history["config"]["time_steps"] == 1234
     assert "automatic_time_steps" not in history["config"]
@@ -278,11 +252,8 @@ def test_gui_run_isolation_cancellation_and_artifacts(local_gui, monkeypatch: py
     (directory / "layouts" / "layout.fgl").write_text("<fgl/>", encoding="utf-8")
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3, "cells": []}), encoding="utf-8")
     assert client.get("/api/preview").get_json()["width"] == 4
-    with monkeypatch.context() as scoped:
-        scoped.setattr(gui, "_files", Mock(side_effect=AssertionError("The worker can still replace these files")))
-        assert client.get("/api/status").get_json()["run"]["files"] == []
-        assert client.get("/api/runs").get_json()["runs"][0]["files"] == []
-        assert client.get(f"/api/files/{run['id']}/layout.fgl").status_code == 404
+    assert client.get("/api/status").get_json()["run"]["files"] == []
+    assert client.get(f"/api/files/{run['id']}/layout.fgl").status_code == 404
     process.poll.return_value = 0
     artifact = client.get("/api/status").get_json()["run"]["files"][0]
     downloaded = client.get(artifact["url"])
@@ -408,7 +379,13 @@ def test_gui_history_survives_restart_without_starting_work(local_gui) -> None:
     run = client.post("/api/start", json={}).get_json()["run"]
     runs = app.extensions["nanoplacer_runs"]
     directory = runs.current
-    (directory / "status.json").write_text(json.dumps({"status": "completed", "verified_solution": True}))
+    # Preview builds also recorded a separate reference. Only offer the agent's layout.
+    (directory / "config.json").write_text(json.dumps({**run["config"], "plane_baseline": True}))
+    (directory / "layouts").mkdir()
+    (directory / "layouts/plane.fgl").write_text("reference")
+    (directory / "layouts/layout.fgl").write_text("agent")
+    status = {"status": "completed", "verified_solution": True, "plane_baseline": {"area": 18}}
+    (directory / "status.json").write_text(json.dumps(status))
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3}))
     process.poll.return_value = 0
     restored = gui.create_app(runs.directory).test_client()
@@ -416,6 +393,9 @@ def test_gui_history_survives_restart_without_starting_work(local_gui) -> None:
     history = restored.get("/api/runs").get_json()
     assert history["active_run_id"] is None
     assert history["runs"][0]["id"] == run["id"]
+    assert history["runs"][0]["config"] == run["config"]
+    assert "plane_baseline" not in history["runs"][0]
+    assert [file["name"] for file in history["runs"][0]["files"]] == ["layout.fgl"]
     assert "log" not in history["runs"][0]
     assert restored.get(f"/api/runs/{run['id']}").get_json()["run"]["verified_solution"] is True
     assert restored.get(f"/api/preview?run_id={run['id']}").get_json()["width"] == 4
@@ -451,15 +431,7 @@ def test_gui_history_replay_and_export_reject_unsafe_files(local_gui, tmp_path: 
     assert client.get(f"/api/preview?run_id={run['id']}&frame=0").get_json()["width"] == 2
     for frame in ("-1", "128", "0.5", "../config", "99999999999999999999"):
         assert client.get(f"/api/preview?run_id={run['id']}&frame={frame}").status_code == 400
-    # A worker can stop between writing a new frame and publishing its revision.
-    (directory / "status.json").write_text(json.dumps({"replay_count": 1, "preview_revision": 1}))
-    (directory / "replay" / "1.json").write_text(json.dumps({"revision": 2}))
-    (directory / "preview.json").write_text(json.dumps({"revision": 2}))
     assert client.get(f"/api/preview?run_id={run['id']}&frame=1").status_code == 404
-    assert client.get(f"/api/preview?run_id={run['id']}").status_code == 404
-    (directory / "status.json").write_text(json.dumps({"replay_count": 2}))
-    (directory / "replay" / "1.json").unlink()
-    (directory / "preview.json").unlink()
     for kind in ("metadata.json", "rewards.csv", "experiment.zip"):
         assert client.get(f"/api/export/{run['id']}/{kind}").status_code == 409
     process.poll.return_value = 0
@@ -496,23 +468,14 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
     (directory / "preview.json").write_text(json.dumps({"width": 4, "height": 3}))
     (directory / "layouts").mkdir()
     (directory / "layouts" / "layout.fgl").write_text("<fgl/>")
-    (directory / "layouts" / "mux21_ROW_sidb.sqd").write_text("<siqad/>")
-    (directory / "layouts" / "mux21_ROW_sidb.svg").write_text("<svg/>")
     (directory / "layouts" / "outside.fgl").symlink_to(directory / "worker.log")
     (directory / "layouts" / "unfinished.tmp.fgl").write_text("partial")
     process.poll.return_value = 0
     metadata = client.get(f"/api/export/{run['id']}/metadata.json").get_json()
-    for suffix in ("svg", "sqd"):
-        assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.{suffix}").status_code == 404
     assert metadata["config"]["stop_on_solution"] is True
     assert metadata["status"]["status"] == "completed"
     rewards = client.get(f"/api/export/{run['id']}/rewards.csv")
     assert rewards.data.decode().splitlines() == ["timesteps,mean_reward", "10,-2.5", "20,3.5"]
-    (directory / "layouts" / "old_ROW_sidb.svg").write_text("<svg/>")
-    (directory / "status.json").write_text(
-        json.dumps({"status": "completed", "best_metrics": {"sidbs": 12}, "sidb_dot": "mux21_ROW_sidb.dot"})
-    )
-    assert client.get(f"/api/files/{run['id']}/old_ROW_sidb.svg").status_code == 404
     archive_write = zipfile.ZipFile.write
 
     def write_without_lock(archive, *args, **kwargs):
@@ -531,50 +494,10 @@ def test_gui_exports_reproducible_bundle_and_rewards_without_log(local_gui, monk
             "preview.json",
             "rewards.csv",
             "layouts/layout.fgl",
-            "layouts/mux21_ROW_sidb.svg",
-            "layouts/mux21_ROW_sidb.sqd",
         }
         assert archive.read("layouts/layout.fgl") == b"<fgl/>"
     bundle.close()
-    assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").data == b"<siqad/>"
     assert client.get(f"/api/export/{run['id']}/worker.log").status_code == 404
-
-
-def test_interrupted_sidb_save_excludes_mixed_artifacts(local_gui, monkeypatch: pytest.MonkeyPatch) -> None:
-    app, client, process, _ = local_gui
-    config = {"technology": "SiDB", "layout_width": 4, "layout_height": 4, "optimize": False}
-    run = client.post("/api/start", json=config | {"minimal_layout_dimension": False}).get_json()["run"]
-    directory = app.extensions["nanoplacer_runs"].current
-    monkeypatch.chdir(directory)
-    progress = _Progress(directory)
-    env = NanoPlacementEnv(**config, verbose=0, on_best=progress.best)
-    for action in (4, 3, 0, 1, 7, 5, 15, 10, 15, 11, 15):
-        env.step(action)
-    first = progress.status["best_metrics"]
-    assert first["sidbs"] > 0
-    assert not list((directory / "layouts").glob(".layout-*.pending"))
-
-    # The second placement writes new SiDB files but cannot replace the gate layout.
-    env.reset()
-    (directory / "layouts/layout.tmp.fgl").mkdir()
-    for action in (3, 8, 1, 5, 9, 6, 7, 11):
-        env.step(action)
-    with pytest.raises(RuntimeError):
-        env.step(15)
-    assert env.best_metrics["wires"] < first["wires"]
-    assert env.best_metrics["sidbs"] != first["sidbs"]
-    process.poll.return_value = 1  # Simulate the worker exiting without another status update.
-    state = client.get("/api/status").get_json()["run"]
-    assert "Layout save interrupted" in state["error"]
-    assert not state["files"]
-    assert client.get(f"/api/files/{run['id']}/mux21_ROW_sidb.sqd").status_code == 404
-    with (
-        client.get(f"/api/export/{run['id']}/experiment.zip") as response,
-        zipfile.ZipFile(io.BytesIO(response.data)) as archive,
-    ):
-        assert not any(name.startswith("layouts/") for name in archive.namelist())
-        assert json.loads(archive.read("status.json"))["best_metrics"] == first
-        assert json.loads(archive.read("preview.json"))["metadata"]["layout_analysis"]["wires"] == first["wires"]
 
 
 def test_gui_seed_sweep_is_sequential_and_stop_cancels_pending(local_gui) -> None:

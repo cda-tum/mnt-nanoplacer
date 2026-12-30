@@ -39,7 +39,6 @@ from mnt.nanoplacer.placement_envs.utils.placement_utils import (
     MAX_TIMESTEPS,
     recommended_timesteps,
 )
-from mnt.nanoplacer.plane import plane_limit_error
 
 CLOCKS = ("2DDWave", "USE", "RES", "ESR")
 TECHNOLOGIES = ("Gate-level", "QCA", "SiDB")
@@ -51,7 +50,7 @@ _CIRCUIT_TIMEOUT = 10
 
 
 @lru_cache(maxsize=128)
-def circuit_info(benchmark: str, function: str) -> dict[str, int]:
+def placement_node_count(benchmark: str, function: str) -> int:
     """Keep native parsing outside the server process, where it can hold the GIL."""
     # ponytail: one sizing process; precompute the catalog if cold lookup latency becomes a bottleneck.
     deadline = monotonic() + _CIRCUIT_TIMEOUT
@@ -87,13 +86,13 @@ def circuit_info(benchmark: str, function: str) -> dict[str, int]:
         data = json.loads(payload)
         if isinstance(data, dict) and isinstance(data.get("error"), str):
             raise BadRequest(data["error"])
-        for key in ("placement_nodes", "network_nodes", "outputs"):
-            if type(data[key]) is not int or data[key] < 1:
-                raise ValueError
+        nodes = data["placement_nodes"]
+        if type(nodes) is not int or nodes < 1:
+            raise ValueError
     except (ValueError, KeyError, TypeError) as exc:
         msg = "Could not read the circuit size returned by the worker."
         raise BadRequest(msg) from exc
-    return data
+    return nodes
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -103,7 +102,12 @@ def _read_json(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    # Older runs recorded this option even when disabled. Ignore it only on disk reads.
+    if path.name in {"config.json", "status.json"}:
+        data.pop("plane_baseline", None)
+    return data
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -154,43 +158,19 @@ def _checkpoint_warnings(model: Path, config: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def _layout_incomplete(run_dir: Path) -> bool:
-    layouts = run_dir / "layouts"
-    return not layouts.is_symlink() and any(layouts.glob(".layout-*.pending"))
-
-
-def _preview(run_dir: Path, state: dict[str, Any], frame: int | None = None) -> dict[str, Any]:
-    # The worker may stop after writing a preview or replay frame, before publishing its status.
-    if frame is not None:
-        count = state.get("replay_count", 128)  # Legacy recordings may lack a count.
-        replay = run_dir / "replay"
-        if replay.is_symlink() or not isinstance(count, int) or frame >= count:
-            return {}
-        return _read_json(replay / f"{frame}.json")
-    preview = _read_json(run_dir / "preview.json")
-    revision = preview.get("revision")
-    return preview if revision is None or revision == state.get("preview_revision") else {}
-
-
-def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
+def _files(run_dir: Path) -> list[Path]:
     if run_dir.is_symlink():
         return []
-    # A locked drawing can survive a failed Bestagon export. Only serve the latest verified pair.
-    metrics = state.get("best_metrics")
-    mapped = isinstance(metrics, dict) and "sidbs" in metrics
-    sidb_dot = state.get("sidb_dot")
-    folders = ("models",) if _layout_incomplete(run_dir) else ("layouts", "models")
     return sorted(
         path
-        for folder in folders
+        for folder in ("layouts", "models")
         if not (run_dir / folder).is_symlink()
         for path in (run_dir / folder).glob("*")
         if path.is_file()
         and not path.is_symlink()
         and ".tmp." not in path.name
-        and (not sidb_dot or not path.stem.endswith("_ROW_sidb") or path.with_suffix(".dot").name == sidb_dot)
-        and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))
-        and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
+        and path.name != "plane.fgl"  # Legacy reference, never an agent placement.
+        and path.suffix in {".fgl", ".svg", ".dot", ".zip"}
     )
 
 
@@ -264,8 +244,6 @@ class Runs:
         return max(models, key=lambda path: path.stat().st_mtime, default=None)
 
     def state(self, run_dir: Path, *, include_log: bool = True) -> dict[str, Any]:
-        # Sample the process first so an exit can never pair a stale status with final files.
-        alive = self.active(run_dir)
         config = _read_json(run_dir / "config.json")
         state = {
             "status": "starting",
@@ -287,6 +265,7 @@ class Runs:
             state.get("verified_solution", state["solution_found"] and state["equivalent"] in {"STRONG", "WEAK"})
         )
         state["solution_found"] = state["verified_solution"]
+        alive = self.active(run_dir)
         cancelling = (run_dir / "cancel").exists()
         if alive and cancelling:
             state["status"] = "cancelling"
@@ -297,18 +276,15 @@ class Runs:
         # A worker may publish its final state just before exiting; keep starts locked until it exits.
         if alive and state["status"] in FINISHED:
             state["status"] = "cancelling" if cancelling else "running"
-        if state["status"] in {"failed", "cancelled"} and _layout_incomplete(run_dir):
-            state["error"] = "Layout save interrupted. Incomplete layout files are unavailable."
-        artifacts = [] if alive else _files(run_dir, state)
         state.update(
             id=run_dir.name,
             config=config,
             manifest=_read_json(run_dir / "manifest.json"),
             checkpoint_available=not alive and self.saved_model({**config, "resume_run_id": run_dir.name}) is not None,
             files=[
-                {"name": path.name, "size": size, "url": f"/api/files/{run_dir.name}/{path.name}"}
-                for path in artifacts
-                if (size := path.stat().st_size) > 0
+                {"name": path.name, "size": path.stat().st_size, "url": f"/api/files/{run_dir.name}/{path.name}"}
+                for path in _files(run_dir)
+                if path.stat().st_size > 0 and not alive
             ],
         )
         if include_log:
@@ -516,7 +492,6 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         "resume": False,
         "resume_run_id": None,
         "stop_on_solution": False,
-        "plane_baseline": False,
         "seed_count": 1,
     }
     if data.keys() - config.keys():
@@ -534,14 +509,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
     if config["clocking_scheme"] not in CLOCKS or config["technology"] not in TECHNOLOGIES:
         msg = "Select a supported technology and clocking scheme."
         raise BadRequest(msg)
-    for key in (
-        "optimize",
-        "minimal_layout_dimension",
-        "resume",
-        "stop_on_solution",
-        "automatic_time_steps",
-        "plane_baseline",
-    ):
+    for key in ("optimize", "minimal_layout_dimension", "resume", "stop_on_solution", "automatic_time_steps"):
         if type(config[key]) is not bool:
             msg = f"{key} must be true or false."
             raise BadRequest(msg)
@@ -549,7 +517,6 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         config["clocking_scheme"] = "2DDWave"
     if config["clocking_scheme"] != "2DDWave":
         config["optimize"] = False
-        config["plane_baseline"] = False
     if config["minimal_layout_dimension"]:
         dimensions = layout_dimensions.get(config["clocking_scheme"], {}).get(benchmark, {}).get(function)
         if dimensions is None:
@@ -558,7 +525,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
         config["layout_width"], config["layout_height"] = dimensions
     # Keep explicit/resolved budgets unchanged, including those restored from old runs.
     if config["automatic_time_steps"] and config["time_steps"] is None:
-        config["time_steps"] = recommended_timesteps(circuit_info(benchmark, function)["placement_nodes"])
+        config["time_steps"] = recommended_timesteps(placement_node_count(benchmark, function))
     for key, lower, upper in (
         ("layout_width", 1, MAX_DIMENSION),
         ("layout_height", 1, MAX_DIMENSION),
@@ -650,12 +617,8 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
         if function not in benchmarks.get(benchmark, []):
             msg = "Select a bundled benchmark and circuit."
             raise BadRequest(msg)
-        info = circuit_info(benchmark, function)
-        return jsonify(
-            **info,
-            recommended_timesteps=recommended_timesteps(info["placement_nodes"]),
-            plane_error=plane_limit_error(info["network_nodes"], info["outputs"]),
-        )
+        nodes = placement_node_count(benchmark, function)
+        return jsonify(placement_nodes=nodes, recommended_timesteps=recommended_timesteps(nodes))
 
     @app.get("/api/status")
     def status():
@@ -698,10 +661,7 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
     def start_run():
         try:
             config = _configuration(request.get_json(silent=True), benchmarks)
-            info = circuit_info(config["benchmark"], config["function"])
-            if config["plane_baseline"] and (error := plane_limit_error(info["network_nodes"], info["outputs"])):
-                raise BadRequest(error)
-            nodes = info["placement_nodes"]
+            nodes = placement_node_count(config["benchmark"], config["function"])
             if config["layout_width"] * config["layout_height"] < nodes:
                 msg = (
                     f"The grid needs at least {nodes} tiles for this circuit's placement nodes, plus room for routing."
@@ -730,8 +690,12 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
                 return jsonify(error="Select a recorded replay frame between 0 and 127."), 400
             if run_dir is None:
                 data = {}
+            elif frame is not None:
+                data = (
+                    {} if (run_dir / "replay").is_symlink() else _read_json(run_dir / "replay" / f"{int(frame)}.json")
+                )
             else:
-                data = _preview(run_dir, _read_json(run_dir / "status.json"), int(frame) if frame else None)
+                data = _read_json(run_dir / "preview.json")
             return jsonify(data) if data else (jsonify(error="No placement preview yet."), 404)
 
     @app.get("/api/export/<run_id>/<kind>")
@@ -768,10 +732,10 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
                 for name, value in metadata.items():
                     archive.writestr(f"{name}.json", json.dumps(value, indent=2))
                 archive.writestr("rewards.csv", rewards)
-                preview_data = _preview(run_dir, state)
+                preview_data = _read_json(run_dir / "preview.json")
                 if preview_data:
                     archive.writestr("preview.json", json.dumps(preview_data))
-                for path in _files(run_dir, state):
+                for path in _files(run_dir):
                     archive.write(path, path.relative_to(run_dir))
             archive_stream.seek(0)
             response = send_file(
@@ -789,9 +753,10 @@ def create_app(runs_dir: Path | str = "nanoplacer-runs") -> Flask:
     @app.get("/api/files/<run_id>/<filename>")
     def download(run_id: str, filename: str):
         with runs.lock:
-            run_dir = runs.run_directory(run_id)
-            if not runs.active(run_dir):
-                for path in _files(run_dir, _read_json(run_dir / "status.json")):
+            run_dir = runs.directory / run_id
+            active = run_dir == runs.current and runs.process is not None and runs.process.poll() is None
+            if _valid_id(run_id) and not active:
+                for path in _files(run_dir):
                     if path.name == filename:
                         return send_file(path, as_attachment=True, download_name=path.name)
         return jsonify(error="Run artifact not found."), 404

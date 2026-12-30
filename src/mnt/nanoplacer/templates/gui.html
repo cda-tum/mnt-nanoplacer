@@ -54,7 +54,7 @@
                 <div class="field"><label for="technology">Technology</label><select id="technology" name="technology" required></select></div>
                 <div class="field"><label for="clocking-scheme">Clocking</label><select id="clocking-scheme" name="clocking_scheme" required></select></div>
               </div>
-              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training. Download the hexagonal gate layout (DOT) and its Bestagon cell mapping (SVG and SiQAD).</p>
+              <p id="technology-hint" class="field-hint" hidden>SiDB uses 2DDWave during training, then maps the result to a hexagonal SiDB layout.</p>
 
               <div class="form-section">
                 <div class="section-label"><span>Layout dimensions</span><span id="tile-count" class="mini-badge">— tiles</span></div>
@@ -79,7 +79,6 @@
                 <p id="budget-hint" class="field-hint">Timesteps per seed. Multiple seeds run sequentially on the same grid.</p>
                 <label class="check-row"><input id="stop-on-solution" type="checkbox"><span>Stop after a verified solution <small>Otherwise continue looking for a smaller, cleaner layout.</small></span></label>
                 <label class="check-row"><input id="optimize" type="checkbox" checked><span>Post-layout optimization <small id="optimize-hint">Available with 2DDWave.</small></span></label>
-                <label class="check-row"><input id="plane-baseline" type="checkbox" disabled><span>Compare with PLANE <small id="plane-hint"></small></span></label>
                 <label class="check-row"><input id="resume" type="checkbox" disabled><span>Resume saved model <small id="resume-hint">Available after a model has been saved. Settings must match.</small></span></label>
                 <button id="clear-resume-source" class="text-button" type="button" hidden>Use latest matching checkpoint instead</button>
               </div>
@@ -105,16 +104,6 @@
             <dl class="quality-metrics" aria-label="Best retained layout quality"><div><dt>Grid → optimized</dt><dd id="quality-dimensions">—</dd></div><div><dt>Area · tiles</dt><dd id="quality-area">—</dd></div><div><dt>Wires / crossings</dt><dd id="quality-wires">—</dd></div><div><dt>First verified solution</dt><dd id="quality-first">—</dd></div></dl>
             <p id="episode-summary" class="field-hint">Complete placement and verified equivalence are reported separately.</p>
             <p id="target-result" class="target-result" hidden></p>
-            <section id="plane-result" aria-labelledby="plane-title" hidden>
-              <h3 id="plane-title">PLANE baseline</h3>
-              <dl class="quality-metrics" id="plane-metrics">
-                <div><dt>Reference grid</dt><dd id="plane-dimensions"></dd></div>
-                <div><dt>Area · tiles</dt><dd id="plane-area"></dd></div>
-                <div><dt>Wires / crossings</dt><dd id="plane-wires"></dd></div>
-                <div><dt>Equivalence</dt><dd id="plane-equivalence"></dd></div>
-              </dl>
-              <p id="plane-comparison" class="field-hint"></p>
-            </section>
             <p id="checkpoint-summary" class="field-hint" hidden></p>
             <details class="reward-details" open>
               <summary>Training statistics <span aria-hidden="true">⌄</span></summary>
@@ -151,7 +140,7 @@
             <div class="preview-footer"><p id="canvas-detail" role="status" aria-live="polite">Gate-level preview · read-only</p><span id="preview-dimensions">—</span></div>
             <div class="canvas-legend" id="canvas-help"><span><i class="legend-line"></i> Ground layer</span><span><i class="legend-line upper"></i> Upper layer</span><span class="canvas-instructions">Drag to pan · scroll to zoom · arrow keys to pan · 0 to fit · click a tile for details</span></div>
             <section id="layout-analysis" aria-labelledby="analysis-heading" hidden>
-              <div class="analysis-heading"><h3 id="analysis-heading">Layout statistics</h3><span id="analysis-sidbs" hidden></span></div>
+              <div class="analysis-heading"><h3 id="analysis-heading">Layout statistics</h3></div>
               <dl class="quality-metrics">
                 <div><dt>Critical path</dt><dd id="analysis-path"></dd></div>
                 <div><dt>Cycles per result</dt><dd id="analysis-cycles"></dd></div>

@@ -15,8 +15,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 
 from mnt.nanoplacer.main import _save_checkpoint, create_layout
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
-from mnt.nanoplacer.placement_envs.utils import create_action_list
-from mnt.nanoplacer.plane import plane_baseline
+from mnt.nanoplacer.placement_envs.utils.placement_utils import placement_node_count
 from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 
@@ -24,17 +23,11 @@ MAX_REPLAY_FRAMES = 128
 CHECKPOINT_INTERVAL = 60.0
 
 
-def circuit_counts(benchmark: str, function: str) -> dict[str, int]:
-    """PLANE counts the fanout-substituted network. The agent also places each output."""
-    network, _, actions, *_ = create_action_list(benchmark, function)
-    return {"placement_nodes": len(actions), "network_nodes": network.size(), "outputs": network.num_pos()}
-
-
 def circuit_size(connection, benchmark: str, function: str) -> None:
     """Return circuit metadata without running native parsing in the GUI's interpreter."""
     try:
         try:
-            data = circuit_counts(benchmark, function)
+            data = {"placement_nodes": placement_node_count(benchmark, function)}
         except ValueError as exc:
             data = {"error": str(exc)}
         connection.send_bytes(json.dumps(data).encode())
@@ -221,8 +214,8 @@ class _Progress(BaseCallback):
             # ponytail: bounded best-placement milestones, not a per-step trajectory.
             history[:] = history[::2]
 
-    def publish(self, *, measured_at: float | None = None) -> None:
-        self.last_write = monotonic() if measured_at is None else measured_at
+    def publish(self) -> None:
+        self.last_write = monotonic()
         self.status["elapsed"] = round(self.last_write - self.started, 3)
         _write_json(self.run_dir / "status.json", self.status)
 
@@ -246,16 +239,7 @@ class _Progress(BaseCallback):
                 # Optional statistics must not prevent saving the verified layout.
                 traceback.print_exc()
         if analysis is not None:
-            if "sidbs" in env.best_metrics:
-                analysis["sidbs"] = env.best_metrics["sidbs"]
             preview["metadata"]["layout_analysis"] = analysis
-        if verified:
-            output = self.run_dir / "layouts"
-            output.mkdir(exist_ok=True)
-            temporary = output / "layout.tmp.fgl"
-            layout_io.write_fgl_layout(env.layout, str(temporary))
-            temporary.replace(output / "layout.fgl")
-        preview["revision"] = self.status["preview_revision"] + 1
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -271,6 +255,12 @@ class _Progress(BaseCallback):
             else:
                 # ponytail: immutable bounded milestones; the live preview still retains every new best.
                 self.status["replay_truncated"] = True
+        if verified:
+            output = self.run_dir / "layouts"
+            output.mkdir(exist_ok=True)
+            temporary = output / "layout.tmp.fgl"
+            layout_io.write_fgl_layout(env.layout, str(temporary))
+            temporary.replace(output / "layout.fgl")
         self.status.update(
             best_placed=env.max_placed_nodes,
             total_nodes=len(env.actions),
@@ -279,13 +269,12 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
-            sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
             reported_dimensions=env.reported_dimensions,
             target_reproduced=env.target_reproduced,
             target_equivalent=env.target_equivalent,
-            preview_revision=preview["revision"],
+            preview_revision=self.status["preview_revision"] + 1,
         )
         if verified and self.status["first_solution_timestep"] is None:
             self.status.update(
@@ -385,26 +374,15 @@ def run_worker(run_dir: Path) -> int:
         checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
         if checkpoint is not None:
             progress.checkpoint_saved(checkpoint, "final")
-        # Publish one final result, excluding the optional comparison from training time.
-        training_finished = monotonic()
-        cancelled = progress.cancelled or (run_dir / "cancel").exists()
-        if config.get("plane_baseline") and not cancelled:
-            try:
-                network = progress.training_env.get_attr("network")[0]
-                progress.status["plane_baseline"] = plane_baseline(network, run_dir / "layouts")
-            except Exception:
-                traceback.print_exc()
-                progress.status["plane_baseline"] = {"error": "PLANE could not finish. See worker.log for details."}
-            cancelled = (run_dir / "cancel").exists()
-        progress.status["status"] = "cancelled" if cancelled else "completed"
+        progress.status["status"] = "cancelled" if progress.cancelled else "completed"
         progress.status["stop_reason"] = (
             "cancelled"
-            if cancelled
+            if progress.cancelled
             else "solution"
             if config.get("stop_on_solution") and progress.status["verified_solution"]
             else "budget"
         )
-        progress.publish(measured_at=training_finished)
+        progress.publish()
     except Exception:
         traceback.print_exc()
         progress.status.update(status="failed", error="Training failed. See worker.log for details.")
