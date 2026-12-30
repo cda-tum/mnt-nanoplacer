@@ -128,6 +128,10 @@ console.log("PASS reward chart: waiting state, zero, negative, flat and single-p
   assert.equal(byId("export-png").disabled, true);
 
   state.loadPreview();
+  resolvePreview({...nextPreview, revision: 3});
+  await new Promise(setImmediate);
+  assert.equal(state.previewKey, "run-a:1", "Do not attach a newer layout to an older status.");
+  state.loadPreview();
   byId("canvas-detail").textContent = '(0, 0) · phase 1 · pi “a” · layer 0';
   resolvePreview({...nextPreview, metadata: {verified: true, layout_analysis: {
     critical_path: 6, cycles_per_result: 1, logic_gates: 2, gate_counts: {AND: 2}

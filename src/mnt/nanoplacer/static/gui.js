@@ -643,6 +643,8 @@
       ]).then(([data, previous]) => {
         if (previewId() !== key) return;
         if (!data || !data.width || !data.height || !Array.isArray(data.cells)) return;
+        // A live request can cross a worker update. Wait for the matching status poll.
+        if (requestedFrame === null && data.revision != null && data.revision !== run.preview_revision) return;
         const refit = !preview || preview.width !== data.width || preview.height !== data.height;
         changedCells = new Set();
         changedEdges = new Set();
@@ -690,6 +692,9 @@
     byId("analysis-rules").textContent = pair(stats.rule_errors, stats.rule_warnings);
     byId("analysis-mix").textContent = Object.entries(stats.gate_counts || {})
       .sort((a, b) => b[1] - a[1]).map(([gate, n]) => gate + "\u00a0×\u00a0" + count(n)).join(" · ") || "—";
+    const sidbs = byId("analysis-sidbs");
+    sidbs.hidden = run.config.technology !== "SiDB";
+    sidbs.textContent = stats.sidbs == null ? "Bestagon mapping unavailable" : "Bestagon · " + count(stats.sidbs) + " SiDBs";
     byId("analysis-note").textContent = stats.critical_path == null
       ? "Timing unavailable. Wire totals include fanouts."
       : "The critical path includes gates, wires and terminals. Wire totals include fanouts.";

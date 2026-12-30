@@ -219,6 +219,13 @@ class _Progress(BaseCallback):
         self.status["elapsed"] = round(self.last_write - self.started, 3)
         _write_json(self.run_dir / "status.json", self.status)
 
+    def target_saved(self, env: NanoPlacementEnv) -> None:
+        """Record the independent proof before optimization or a later export can fail."""
+        self.status.update(
+            reported_dimensions=env.reported_dimensions, target_reproduced=True, target_equivalent=env.target_equivalent
+        )
+        self.publish()
+
     def best(self, env: NanoPlacementEnv) -> None:
         complete = env.max_placed_nodes == len(env.actions)
         verified = env.verified_solution
@@ -239,6 +246,8 @@ class _Progress(BaseCallback):
                 # Optional statistics must not prevent saving the verified layout.
                 traceback.print_exc()
         if analysis is not None:
+            if "sidbs" in env.best_metrics:
+                analysis["sidbs"] = env.best_metrics["sidbs"]
             preview["metadata"]["layout_analysis"] = analysis
         if verified:
             output = self.run_dir / "layouts"
@@ -246,6 +255,7 @@ class _Progress(BaseCallback):
             temporary = output / "layout.tmp.fgl"
             layout_io.write_fgl_layout(env.layout, str(temporary))
             temporary.replace(output / "layout.fgl")
+        preview["revision"] = self.status["preview_revision"] + 1
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -269,12 +279,13 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
             reported_dimensions=env.reported_dimensions,
             target_reproduced=env.target_reproduced,
             target_equivalent=env.target_equivalent,
-            preview_revision=self.status["preview_revision"] + 1,
+            preview_revision=preview["revision"],
         )
         if verified and self.status["first_solution_timestep"] is None:
             self.status.update(
@@ -368,16 +379,18 @@ def run_worker(run_dir: Path) -> int:
             minimal_layout_dimension=False,
             verbose=0,
             on_best=progress.best,
+            on_target=progress.target_saved,
             callback=progress,
         )
         # create_layout saves the checkpoint after learn() returns, including cancellation.
         checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
         if checkpoint is not None:
             progress.checkpoint_saved(checkpoint, "final")
-        progress.status["status"] = "cancelled" if progress.cancelled else "completed"
+        cancelled = progress.cancelled or (run_dir / "cancel").exists()
+        progress.status["status"] = "cancelled" if cancelled else "completed"
         progress.status["stop_reason"] = (
             "cancelled"
-            if progress.cancelled
+            if cancelled
             else "solution"
             if config.get("stop_on_solution") and progress.status["verified_solution"]
             else "budget"
