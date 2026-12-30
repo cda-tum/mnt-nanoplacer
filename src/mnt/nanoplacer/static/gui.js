@@ -83,7 +83,7 @@
     }
     const response = await fetch(path, options);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`, {cause: response.status});
     return data;
   }
 
@@ -123,17 +123,21 @@
           automaticBudgetResolved = true;
         })
         .catch(error => {
-          if (epoch === circuitEpoch) circuitError = error.message;
+          if (epoch === circuitEpoch) circuitError = error;
         })
         .finally(() => { if (epoch === circuitEpoch) updateSettings(); });
     }
-    const saved = savedBudgetKey === key && automaticSteps.checked
-      ? `Saved budget: ${count(Number(steps.value))} timesteps per seed. ` : "";
+    const saved = savedBudgetKey === key && automaticSteps.checked && Number(steps.value) !== circuitInfo?.recommended_timesteps;
+    byId("step-field").hidden = automaticSteps.checked;
+    byId("step-count").hidden = !automaticSteps.checked;
+    byId("step-count").textContent = !automaticBudgetResolved
+      ? "—" : `${count(Number(steps.value))} steps`;
+    const budget = saved ? `Saved budget: ${count(Number(steps.value))} steps. ` : "";
     byId("network-hint").textContent = circuitInfo
-      ? `${saved}${count(circuitInfo.placement_nodes)} placement nodes, including inputs, outputs and fanout nodes. Suggested budget: ${count(circuitInfo.recommended_timesteps)} timesteps per seed. A starting heuristic, not a guarantee of success.`
+      ? `${budget}${count(circuitInfo.placement_nodes)} placement nodes${automaticSteps.checked && !saved ? "" : ` · ${count(circuitInfo.recommended_timesteps)} suggested steps`}`
       : circuitError
-        ? `${saved}Network size unavailable: ${circuitError} ${automaticSteps.checked && !automaticBudgetResolved ? "Turn off automatic budget to enter timesteps manually." : "Your entered budget is unchanged."}`
-        : `${saved}Reading the input network to suggest a timestep budget…`;
+        ? `${budget}${circuitError.message}${circuitError.cause !== 400 && automaticSteps.checked && !automaticBudgetResolved ? " Turn off automatic budget to enter timesteps manually." : ""}`
+        : `${budget}Reading circuit…`;
   }
 
   function updateSettings() {
@@ -152,19 +156,25 @@
     if (minimum.checked && dimensions) [width.value, height.value] = dimensions;
     width.disabled = minimum.checked;
     height.disabled = minimum.checked;
+    byId("grid-fields").hidden = minimum.checked;
+    byId("dimension-hint").hidden = minimum.checked;
     byId("dimension-hint").textContent = dimensions
-      ? `Reported minimum: ${dimensions[0]} × ${dimensions[1]} tiles. A starting point, not a guaranteed result.`
-      : "No reported minimum for these settings. Choose your own width and height.";
+      ? `Reported minimum: ${dimensions[0]} × ${dimensions[1]} tiles.`
+      : "No reported minimum. Choose a grid size.";
     const area = Number(width.value) * Number(height.value);
-    byId("tile-count").textContent = `${numbers.format(area || 0)} tiles`;
+    byId("tile-count").textContent = minimum.checked
+      ? `${width.value} × ${height.value} tiles` : `${numbers.format(area || 0)} tiles`;
     const capacityWarning = gridTooSmall()
-      ? `Grid too small: ${count(circuitInfo.placement_nodes)} placement nodes need at least that many tiles, but this grid has ${count(area)}. Increase width or height; routing may need additional space.` : "";
+      ? `Grid too small: ${count(circuitInfo.placement_nodes)} placement nodes need at least that many tiles, but this grid has ${count(area)}. Increase the grid size to leave room for routing.` : "";
     byId("dimension-warning").textContent = capacityWarning;
     byId("dimension-warning").hidden = !capacityWarning;
     height.setCustomValidity(area > catalog.limits.max_tiles ? `Use at most ${numbers.format(catalog.limits.max_tiles)} tiles.` : capacityWarning);
     const seeds = Number(seedCount.value);
     seed.setCustomValidity(Number(seed.value) + seeds - 1 > 4294967295 ? "The final seed must not exceed 4294967295." : "");
-    byId("budget-hint").textContent = `${count(seeds)} ${seeds === 1 ? "run" : "sequential runs"} · ${count(Number(steps.value) * seeds)} ${resume.checked ? "additional" : "total"} timesteps budget · seeds ${count(Number(seed.value))}${seeds > 1 ? `–${count(Number(seed.value) + seeds - 1)}` : ""}. Each run may finish its PPO rollout beyond the budget.`;
+    byId("seed-summary").textContent = seeds > 1 ? `${count(seeds)} seeds` : `Seed ${count(Number(seed.value))}`;
+    byId("budget-hint").textContent = seeds > 1
+      ? `Budget of ${count(Number(steps.value) * seeds)} steps across ${count(seeds)} runs. Stop cancels the remaining runs.`
+      : "Training may finish a rollout beyond the budget.";
     checkResume();
     updateDisabled();
     renderComparison();
@@ -183,6 +193,7 @@
     if (!resumeChecking) {
       resume.disabled = !resumeRunId;
       if (!resumeRunId) resume.checked = false;
+      if (resume.checked) byId("advanced-settings").open = true;
     }
     byId("resume-hint").textContent = resumeChecking ? "Checking for a compatible checkpoint…" : "Multiple seeds start independently; resume is available for one seed only.";
     if (!resumeChecking) return;
@@ -202,6 +213,7 @@
           resumeChecking = false;
           resume.disabled = !canResume && !resumeRunId;
           if (!canResume && !resumeRunId) resume.checked = false;
+          if (resume.checked && !canResume) byId("advanced-settings").open = true;
           updateDisabled();
         }
       }
@@ -212,7 +224,8 @@
     const active = Boolean(activeStates.has(activeRun?.status) || batch?.remaining);
     fields.disabled = !catalog || !statusReady || pending || active;
     byId("start-button").disabled = !catalog || !statusReady || pending || active || gridTooSmall() || (automaticSteps.checked && !automaticBudgetResolved) || (resume.checked && (resumeChecking || !canResume));
-    byId("start-button").textContent = pending ? "Starting…" : active ? "Experiment in progress" : "Start experiment";
+    byId("start-button").textContent = pending ? "Starting…" : active ? "Experiment in progress"
+      : resume.checked ? `Resume ${circuit.value}` : Number(seedCount.value) > 1 ? "Start seed series" : "Start experiment";
     byId("cancel-button").hidden = !active;
     byId("cancel-button").disabled = cancelling || activeRun?.status === "cancelling";
     byId("cancel-button").textContent = cancelling || activeRun?.status === "cancelling" ? "Stopping…" : batch?.remaining ? "Stop seed series" : "Stop active run";
@@ -243,6 +256,7 @@
     optimize.checked = Boolean(config.optimize);
     resume.checked = Boolean(config.resume);
     resumeRunId = config.resume_run_id || null;
+    if (resume.checked) byId("advanced-settings").open = true;
     updateSettings();
   }
 
@@ -299,7 +313,7 @@
       item.append(link);
       list.append(item);
     }
-    byId("file-count").textContent = `${list.children.length} files`;
+    byId("file-count").textContent = `${list.children.length} ${list.children.length === 1 ? "file" : "files"}`;
     byId("files-empty").hidden = list.children.length > 0;
   }
 
@@ -314,14 +328,16 @@
     cellsByTile = new Map();
     canvas.hidden = true;
     byId("preview-empty").hidden = false;
-    byId("preview-empty-description").textContent = "The best observed placement will appear here. This animation is an illustration, not a training result.";
+    byId("preview-empty-description").textContent = "Start an experiment to watch the agent place and route your circuit.";
     byId("preview-kind").hidden = true;
+    byId("preview-footer").hidden = true;
     byId("layout-analysis").hidden = true;
-    byId("preview-title").textContent = "A place for every gate";
+    byId("preview-title").textContent = "Layout preview";
     byId("preview-dimensions").textContent = "—";
     byId("canvas-detail").textContent = "Gate-level preview · read-only";
     byId("replay-controls").hidden = true;
-    for (const id of ["zoom-in", "zoom-out", "fit-view", "fullscreen-view", "export-png"]) byId(id).disabled = true;
+    for (const id of ["zoom-in", "zoom-out", "fit-view", "export-png"]) byId(id).disabled = true;
+    byId("fullscreen-view").disabled = !document.fullscreenElement;
   }
 
   function renderStatus(data) {
@@ -341,6 +357,7 @@
 
   function renderRun(next) {
     run = next;
+    for (const id of ["run-status", "run-info", "training-details", "artifacts"]) byId(id).hidden = !run;
     drawReward();
     renderLearning();
     renderTarget();
@@ -348,7 +365,7 @@
       if (seenRunId !== null) {
         seenRunId = null;
         clearPreview();
-        byId("run-title").textContent = "Ready when you are";
+        byId("run-title").textContent = "Layout preview";
         byId("run-status").textContent = "Ready";
         byId("run-status").dataset.state = "idle";
         byId("run-description").textContent = "Choose a circuit and start an experiment.";
@@ -379,9 +396,10 @@
     const status = byId("run-status");
     status.textContent = run.status;
     status.dataset.state = run.status;
-    const titles = { starting: "Preparing the agent", queued: "Preparing the agent", running: "Exploring the possibilities", cancelling: "Finishing this run", cancelled: "Experiment stopped", completed: "Experiment complete", failed: "Experiment needs attention" };
-    byId("run-title").textContent = titles[run.status] || "Your experiment";
-    byId("run-description").textContent = `${run.config.benchmark} / ${run.config.function} · ${run.config.clocking_scheme} · ${run.config.technology} · seed ${count(run.config.seed)}${run.manifest?.batch_count > 1 ? ` · run ${run.manifest.batch_index} / ${run.manifest.batch_count}` : ""}`;
+    byId("run-title").textContent = run.config.function;
+    byId("run-description").textContent = `${run.config.benchmark} · ${run.config.technology} · Seed ${count(run.config.seed)}${run.manifest?.batch_count > 1 ? ` · Run ${run.manifest.batch_index} / ${run.manifest.batch_count}` : ""}`;
+    byId("live-progress").hidden = !active;
+    byId("training-summary").textContent = `${count(run.timesteps)} steps · ${elapsed(run.elapsed)}`;
     const actual = Number(run.timesteps) || 0;
     const total = Number(run.total_timesteps ?? run.config.time_steps) || 1;
     const percent = Math.min(100, Math.max(0, 100 * actual / total));
@@ -391,23 +409,24 @@
     byId("episodes-value").textContent = count(run.episodes);
     byId("elapsed-value").textContent = elapsed(run.elapsed);
     byId("placed-value").textContent = run.total_nodes == null ? count(run.best_placed) : `${count(run.best_placed)} / ${count(run.total_nodes)}`;
-    byId("progress-label").textContent = run.stop_reason === "solution" ? "Stopped early · verified solution found" : active && actual > total ? "Budget reached · finishing rollout" : `Budget · ${count(total)} timesteps`;
+    byId("progress-label").textContent = actual > total ? "Finishing rollout" : `${count(actual)} / ${count(total)} timesteps`;
     let outcome;
     if (run.error) outcome = run.error;
     else if (run.verified_solution || run.solution_found) {
       const equivalence = {
-        STRONG: "Complete layout found · strong equivalence verified.",
-        WEAK: "Complete layout found · weak equivalence (timing differs).",
+        STRONG: "Strong equivalence verified.",
+        WEAK: "Weak equivalence verified. Timing differs.",
       };
       outcome = equivalence[run.equivalent] || "Complete layout found · equivalence not verified.";
     }
-    else if (run.complete_candidate) outcome = "All gates placed, but no equivalent layout verified yet. A complete placement alone is not a solution.";
+    else if (run.complete_candidate) outcome = "All gates placed. Equivalence unverified.";
     else if (run.status === "cancelled") outcome = "Stopped. Available partial results and saved files are preserved.";
     else if (run.status === "completed") outcome = "Budget finished without a complete layout. Try another seed, more timesteps, or a larger grid.";
-    else outcome = "Searching for a complete placement. The preview shows the best result observed so far.";
+    else outcome = "Searching for a complete layout…";
+    if (!run.error && run.stop_reason === "solution") outcome += " Stopped at the first verified solution.";
     if (byId("run-outcome").textContent !== outcome) byId("run-outcome").textContent = outcome;
     byId("preview-empty-description").textContent = active
-      ? "Waiting for the first observed placement. This animation is an illustration, not a training result."
+      ? "Waiting for the first placement…"
       : "No placement preview is available for this run. Check the training log for details.";
     const log = run.log || "No log output yet.";
     if (byId("run-log").textContent !== log) byId("run-log").textContent = log;
@@ -469,8 +488,10 @@
     const improvement = history.findLast((point, index) => index > 0 && point[1] > history[index - 1][1]);
     byId("placement-summary").textContent = `Best observed placement, not the current episode.${improvement ? ` Latest sampled improvement at step ${count(improvement[0])}.` : ""} Complete placement still requires equivalence verification.`;
     const checkpoint = run?.checkpoint;
-    byId("checkpoint-summary").hidden = !checkpoint && !run?.checkpoint_error;
-    byId("checkpoint-summary").textContent = `${checkpoint ? `${checkpoint.kind === "recovery" ? "Recovery" : "Final"} checkpoint saved at step ${count(checkpoint.timestep)} in this run (${count(checkpoint.total_timesteps)} lifetime). ` : ""}${run?.checkpoint_error || ""}`;
+    byId("checkpoint-warning").hidden = !run?.checkpoint_error;
+    byId("checkpoint-warning").textContent = run?.checkpoint_error || "";
+    byId("checkpoint-summary").hidden = !checkpoint;
+    if (checkpoint) byId("checkpoint-summary").textContent = `${checkpoint.kind === "recovery" ? "Recovery" : "Final"} checkpoint saved at step ${count(checkpoint.timestep)} in this run (${count(checkpoint.total_timesteps)} lifetime).`;
   }
 
   async function refreshHistory() {
@@ -486,6 +507,7 @@
       const detail = await api(`/api/runs/${encodeURIComponent(selected.id)}`);
       if (epoch === selectionEpoch) renderRun(detail.run);
     }
+    byId("history-toggle").hidden = !recentRuns.length;
     const select = byId("run-history");
     select.replaceChildren(new Option("Latest experiment / follow active run", ""), ...recentRuns.map(item =>
       new Option(`${item.config.function} · seed ${item.config.seed} · ${item.status} · ${item.id.slice(0, 8)}`, item.id)));
@@ -667,6 +689,7 @@
         }
         canvas.hidden = false;
         byId("preview-empty").hidden = true;
+        byId("preview-footer").hidden = false;
         byId("preview-kind").hidden = false;
         byId("preview-title").textContent = requestedFrame === null ? "The best so far" : "Replay the improvements";
         byId("preview-dimensions").textContent = `${data.width} × ${data.height} · ${data.clocking_scheme}`;
@@ -675,7 +698,10 @@
         updatePreviewLabel();
         if (refit) fit(); else drawSoon();
       }).catch((error) => {
-        if (previewId() === key) byId("canvas-detail").textContent = `Preview temporarily unavailable: ${error.message}`;
+        if (previewId() === key) {
+          byId("preview-footer").hidden = false;
+          byId("canvas-detail").textContent = `Preview temporarily unavailable: ${error.message}`;
+        }
       }).finally(() => { if (previewRequest === key) previewRequest = null; });
     }
   }
@@ -837,6 +863,16 @@
     else poll();
   });
 
+  byId("advanced-settings").addEventListener("invalid", () => {
+    byId("advanced-settings").open = true;
+  }, true);
+
+  byId("history-toggle").addEventListener("click", event => {
+    const history = byId("history");
+    history.hidden = !history.hidden;
+    event.currentTarget.setAttribute("aria-expanded", String(!history.hidden));
+  });
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!catalog || !statusReady || pending || activeStates.has(activeRun?.status) || batch?.remaining) return;
@@ -860,6 +896,7 @@
       selectionEpoch += 1;
       byId("run-history").value = "";
       renderStatus(await api("/api/start", config()));
+      if (window.matchMedia("(max-width: 700px)").matches) byId("preview-card").scrollIntoView();
       historyUpdated = 0;
     } catch (error) {
       message(`Could not start the experiment. ${error.message}`);
@@ -901,14 +938,16 @@
   byId("repeat-settings").addEventListener("click", () => {
     if (!run || activeStates.has(activeRun?.status) || batch?.remaining) return;
     restoreConfig({...run.config, resume: false, resume_run_id: null, seed_count: 1, minimal_layout_dimension: false, automatic_time_steps: false});
-    byId("configuration-title").scrollIntoView({block: "start"});
-    message("Settings copied. Change the seed or budget if you like, then start a new run.", "info");
+    byId("advanced-settings").open = true;
+    byId("configuration-title").scrollIntoView({block: "nearest"});
+    message("Settings copied. You can now start a fresh run.", "info");
   });
   byId("continue-run").addEventListener("click", () => {
     if (!run?.checkpoint_available || activeStates.has(run.status) || activeStates.has(activeRun?.status) || batch?.remaining || pending) return;
     restoreConfig({...run.config, resume: true, resume_run_id: run.id, seed_count: 1, minimal_layout_dimension: false, automatic_time_steps: false});
-    byId("configuration-title").scrollIntoView({block: "start"});
-    message(`Checkpoint source fixed to run ${run.id.slice(0, 8)}. Set the additional timestep budget, then start when ready. Continuing creates a new run and keeps the original results.`, "info");
+    byId("advanced-settings").open = true;
+    byId("configuration-title").scrollIntoView({block: "nearest"});
+    message(`Resuming ${run.config.function} from ${run.id.slice(0, 8)}. Set the additional steps for the new run.`, "info");
   });
   byId("clear-resume-source").addEventListener("click", () => {
     resumeRunId = null;
@@ -1095,7 +1134,10 @@
     } catch (error) { message(`Fullscreen is unavailable. ${error.message}`); }
   });
   document.addEventListener("fullscreenchange", () => {
-    byId("fullscreen-view").setAttribute("aria-label", document.fullscreenElement ? "Exit fullscreen" : "Fullscreen layout");
+    const button = byId("fullscreen-view");
+    button.disabled = !document.fullscreenElement && !preview;
+    button.title = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen layout";
+    button.setAttribute("aria-label", button.title);
     fit();
   });
   byId("export-png").addEventListener("click", () => {

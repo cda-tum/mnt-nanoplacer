@@ -271,7 +271,7 @@ const byId = id => {
 const controls = {byId, activeStates: new Set(["running"]), activeRun: {id: "live", status: "running", config: {function: "mux21", seed: 42}},
   run: {id: "history", status: "completed"}, selectedRunId: "history", batch: {remaining: 2}, fields: {},
   catalog: {}, statusReady: true, pending: false, cancelling: false, resume: {checked: false}, resumeChecking: false,
-  resumeRunId: null, automaticSteps: {checked: true}, automaticBudgetResolved: true, gridTooSmall: () => false};
+  resumeRunId: null, seedCount: {value: 1}, automaticSteps: {checked: true}, automaticBudgetResolved: true, gridTooSmall: () => false};
 vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
 assert.equal(controls.fields.disabled, true);
 assert.equal(byId("start-button").disabled, true);
@@ -285,6 +285,15 @@ vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
 assert.equal(byId("start-button").disabled, true);
 assert.equal(byId("cancel-button").hidden, false);
 console.log("PASS seed handoff: pending seeds retain the active experiment lock");
+controls.batch = null;
+controls.resume.checked = true;
+controls.resumeRunId = "history";
+controls.canResume = false;
+controls.circuit = {value: "mux21"};
+vm.runInNewContext(`${disabledRenderer}\nupdateDisabled();`, controls);
+assert.equal(byId("start-button").disabled, true);
+assert.equal(byId("start-button").textContent, "Resume mux21");
+console.log("PASS incompatible checkpoint: disable resume for the selected circuit");
 
 const runRenderer = source.slice(source.indexOf("  function renderRun("), source.indexOf("  async function refreshHistory("));
 const qualityFields = ["quality-dimensions", "quality-area", "quality-wires", "quality-first"];
@@ -324,10 +333,12 @@ console.log("PASS empty current run: historical quality metrics and download lin
   assert.equal(state.resume.checked, true);
   assert.match(byId("resume-hint").textContent, /Compatible saved checkpoint/);
   state.resumeRunId = "exact-source";
+  byId("advanced-settings").open = false;
   state.checkResume(true);
   const missing = jobs.shift()();
   requests[2]({can_resume: false, reason: "The selected checkpoint is unavailable."});
   await missing;
+  assert.equal(byId("advanced-settings").open, true, "Show the reason when the pinned source is unavailable.");
   assert.equal(state.resume.checked, true, "An unavailable explicit source must not silently become a fresh run.");
   assert.equal(state.resume.disabled, false, "The user can still intentionally deselect resume.");
   console.log("PASS compatible resume: stale same-settings checks cannot overwrite the completed run's checkpoint");
