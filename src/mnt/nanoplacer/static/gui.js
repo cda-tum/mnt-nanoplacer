@@ -688,11 +688,11 @@
     byId("analysis-wires").textContent = pair(stats.wires, stats.fanouts);
     byId("analysis-crossings").textContent = count(stats.crossings);
     byId("analysis-rules").textContent = pair(stats.rule_errors, stats.rule_warnings);
-    byId("analysis-mix").textContent = Object.entries(stats.gate_counts)
+    byId("analysis-mix").textContent = Object.entries(stats.gate_counts || {})
       .sort((a, b) => b[1] - a[1]).map(([gate, n]) => gate + "\u00a0×\u00a0" + count(n)).join(" · ") || "—";
     byId("analysis-note").textContent = stats.critical_path == null
-      ? "Timing requires complete output paths and a layout free of design rule errors."
-      : "The critical path counts gates, wires and terminals along the longest output path.";
+      ? "Timing unavailable. Wire totals include fanouts."
+      : "The critical path includes gates, wires and terminals. Wire totals include fanouts.";
   }
 
   function updatePreviewLabel() {
@@ -705,7 +705,7 @@
     byId("layout-analysis").hidden = !complete || !metadata?.layout_analysis;
     byId("replay-summary").textContent = replayFrame === null
       ? `Latest best placement · ${count(run?.replay_count || 0)} saved improvements${run?.replay_truncated ? " (recording limit reached; latest result still updates)" : ""}.`
-      : `Improvement ${replayFrame + 1} / ${count(run?.replay_count)}${metadata ? ` · step ${count(metadata.timestep)} · ${elapsed(metadata.elapsed)} · ${count(metadata.placed)} gates` : " · loading…"}. Orange marks changes from the previous saved improvement.`;
+      : `Improvement ${replayFrame + 1} / ${count(run?.replay_count)}${metadata ? ` · step ${count(metadata.timestep)} · ${elapsed(metadata.elapsed)} · ${count(metadata.placed)} placement nodes` : " · loading…"}. Orange marks changes from the previous saved improvement.`;
   }
 
   function stopReplay() {

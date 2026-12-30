@@ -148,9 +148,10 @@ console.log("PASS reward chart: waiting state, zero, negative, flat and single-p
     ? new Promise(resolve => { resolvePreview = resolve; }) : Promise.resolve(nextPreview);
   state.loadPreview();
   assert.equal(byId("export-png").disabled, true);
-  resolvePreview(nextPreview);
+  resolvePreview({...nextPreview, metadata: {placed: 9, verified: false}});
   await new Promise(setImmediate);
   assert.equal(state.previewKey, "run-a:frame-1");
+  assert.match(byId("replay-summary").textContent, /9 placement nodes/);
   assert.equal(byId("layout-analysis").hidden, true);
   assert.equal(byId("export-png").disabled, false);
   // Switching runs while a request is pending must not display the old run's frame.

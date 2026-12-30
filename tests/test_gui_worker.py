@@ -158,6 +158,16 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
     env.verified_solution = True
     env.equivalent = "STRONG"
     env.first_solution_time = 1.5
+    # A failed FGL save must not publish the new verified frame or its timing.
+    (tmp_path / "layouts").mkdir()
+    blocked = tmp_path / "layouts/layout.tmp.fgl"
+    blocked.mkdir()
+    with pytest.raises(RuntimeError):
+        callback.best(env)
+    assert (tmp_path / "preview.json").read_bytes() == first
+    assert not (tmp_path / "replay/1.json").exists()
+    blocked.rmdir()
+
     for step in range(2, 7):
         callback.model._n_updates += 10
         callback.num_timesteps = 400 + step - 1

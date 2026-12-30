@@ -100,7 +100,7 @@ def layout_analysis(layout: layouts.cartesian_gate_layout) -> dict:
     path = cycles = None
     if not errors:
         # Timing requires complete, acyclic paths even for logically equivalent layouts.
-        with suppress(ValueError):
+        with suppress(ValueError, RuntimeError, OverflowError):
             path, cycles = verification.critical_path_length_and_throughput(layout)
     return {
         "inputs": layout.num_pis(),
@@ -240,6 +240,12 @@ class _Progress(BaseCallback):
                 traceback.print_exc()
         if analysis is not None:
             preview["metadata"]["layout_analysis"] = analysis
+        if verified:
+            output = self.run_dir / "layouts"
+            output.mkdir(exist_ok=True)
+            temporary = output / "layout.tmp.fgl"
+            layout_io.write_fgl_layout(env.layout, str(temporary))
+            temporary.replace(output / "layout.fgl")
         _write_json(self.run_dir / "preview.json", preview)
         if (
             not self.status["replay_count"]
@@ -255,12 +261,6 @@ class _Progress(BaseCallback):
             else:
                 # ponytail: immutable bounded milestones; the live preview still retains every new best.
                 self.status["replay_truncated"] = True
-        if verified:
-            output = self.run_dir / "layouts"
-            output.mkdir(exist_ok=True)
-            temporary = output / "layout.tmp.fgl"
-            layout_io.write_fgl_layout(env.layout, str(temporary))
-            temporary.replace(output / "layout.fgl")
         self.status.update(
             best_placed=env.max_placed_nodes,
             total_nodes=len(env.actions),
