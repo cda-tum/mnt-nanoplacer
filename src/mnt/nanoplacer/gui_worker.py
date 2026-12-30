@@ -100,7 +100,7 @@ def layout_analysis(layout: layouts.cartesian_gate_layout) -> dict:
     path = cycles = None
     if not errors:
         # Timing requires complete, acyclic paths even for logically equivalent layouts.
-        with suppress(ValueError):
+        with suppress(ValueError, RuntimeError, OverflowError):
             path, cycles = verification.critical_path_length_and_throughput(layout)
     return {
         "inputs": layout.num_pis(),
