@@ -16,6 +16,7 @@ from stable_baselines3.common.utils import get_latest_run_id
 from tensorboardX import SummaryWriter
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
+from mnt.nanoplacer.placement_envs.recovery import recover_layout
 from mnt.nanoplacer.placement_envs.utils import layout_dimensions
 from mnt.nanoplacer.placement_envs.utils.placement_utils import recommended_timesteps
 
@@ -69,6 +70,8 @@ def create_layout(
     *,
     seed: int | None = None,
     routing_fallback: bool = False,
+    beam_search: bool = True,
+    on_search: Callable[[int], bool] | None = None,
     on_best: Callable[[NanoPlacementEnv], None] | None = None,
     on_target: Callable[[NanoPlacementEnv], None] | None = None,
     callback: BaseCallback | None = None,
@@ -76,11 +79,14 @@ def create_layout(
 ) -> None:
     """Train a placer and save its best layout and model checkpoint.
 
-    The Python defaults use the reported grid, a fresh model and post-layout
+    The Python defaults use the preset grid, a fresh model and post-layout
     optimization for 2DDWave. An omitted budget scales with the placement node count.
-    The on_target callback receives the verified reported grid before optimization.
+    The on_target callback receives the verified preset grid before optimization.
     The optional routing fallback retries both inputs in reverse order when only
     the second route fails. It uses a separate checkpoint.
+    If training exhausts its budget without a verified solution, a bounded
+    beam search uses the trained policy to guide placement without further training.
+    Return False from on_search to cancel the search.
     """
     if time_steps is not None and (type(time_steps) is not int or time_steps <= 0):
         msg = "Timesteps must be a positive integer or None for an automatic budget"
@@ -163,6 +169,14 @@ def create_layout(
         )
 
     _save_checkpoint(model, model_path)
+    # SB3 increments its timestep counter before callbacks can stop a rollout.
+    # Only a completed rollout reaches the PPO update, even at the exact budget.
+    if beam_search and not env.verified_solution and model.rollout_buffer.full:
+        if verbose:
+            print("PPO finished without a verified layout. Trying policy-guided beam search.")
+        recover_layout(env, model.policy, seed, min(time_steps, 50_000), on_search)
+        if verbose:
+            print(f"Beam search tried {env.search_steps} placements. Verified layout: {env.verified_solution}")
 
 
 def start() -> None:
@@ -204,7 +218,7 @@ def start() -> None:
         "--minimal-layout-dimension",
         "--minimal_layout_dimension",
         action="store_true",
-        help="If True, experimentally found minimal layout dimensions are used (defaults to False).",
+        help="Use the verified grid preset for the selected circuit and clocking scheme.",
     )
     parser.add_argument(
         "-lw",
@@ -257,6 +271,12 @@ def start() -> None:
         action="store_true",
         help="Experimentally retry blocked two-input routes in reverse order; use a separate checkpoint.",
     )
+    parser.add_argument(
+        "--no-beam-search",
+        action="store_false",
+        dest="beam_search",
+        help="Skip policy-guided beam search after unsuccessful training.",
+    )
     parser.add_argument("--seed", type=int, help="Random seed for training and checkpoint resumption.")
     parser.add_argument(
         "--stop-on-solution",
@@ -281,6 +301,7 @@ def start() -> None:
         verbose=args.verbose,
         optimize=args.optimize,
         routing_fallback=args.routing_fallback,
+        beam_search=args.beam_search,
         seed=args.seed,
         stop_on_solution=args.stop_on_solution,
     )

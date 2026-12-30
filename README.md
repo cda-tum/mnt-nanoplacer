@@ -66,7 +66,7 @@ To include the GUI, run `python -m pip install "mnt.nanoplacer[gui]"`.
 
 ## Usage
 
-To place the `trindade16/mux21` circuit on its reported 4 × 3 grid, run the CLI with `--minimal-layout-dimension`.
+To place the `trindade16/mux21` circuit on its preset 4 × 3 grid, run the CLI with `--minimal-layout-dimension`.
 
 ```console
 mnt.nanoplacer --help
@@ -99,11 +99,15 @@ create_layout(
 
 | Setting | CLI default | Python default |
 | --- | --- | --- |
-| Grid | 3 × 4. Pass `--minimal-layout-dimension` for the reported grid. | Reported grid. Set `minimal_layout_dimension=False` for a custom grid. |
+| Grid | 3 × 4. Pass `--minimal-layout-dimension` for the preset grid. | Preset grid. Set `minimal_layout_dimension=False` for a custom grid. |
 | Training | Resume a matching model if available. Pass `--reset-model` to start fresh. | Start fresh. Set `reset_model=False` to resume if available. |
 | Post-layout optimization | Off. Enable with `--optimize`. | On. Disable with `optimize=False`. |
 
-Choose a custom grid if the circuit and clocking scheme have no reported dimensions. On the CLI, set
+Presets are verified starting grids. They can improve on published dimensions and carry no guarantee of optimality.
+For example, the `fontes18/2bitAdderMaj` preset on `2DDWave` is 23 × 23. To reproduce the book's 29 × 28
+or the thesis's 29 × 29 experiment, specify the original grid explicitly.
+
+Choose a custom grid if the circuit and clocking scheme have no preset. On the CLI, set
 `--layout-width` and `--layout-height`. NanoPlaceR rejects circuits with constant-driven gates or outputs,
 including `ISCAS85/c2670`, before training.
 
@@ -114,7 +118,7 @@ optimization. SiDB always uses `2DDWave` during training.
 
 All interfaces default to 1,000 timesteps per placement node, with a minimum of 10,000 and a cap of 10 million.
 The count includes inputs, outputs and fanout nodes after substitution. For example, `trindade16/mux21` has 9 nodes
-(10,000 steps) and `fontes18/parity` has 150 (150,000 steps). Both the automatic budget and the reported grid
+(10,000 steps) and `fontes18/parity` has 150 (150,000 steps). Both the automatic budget and the preset grid
 are starting points. A run can finish without finding a solution. PPO may exceed the budget to finish a rollout.
 
 Override the budget with a positive integer via `--time-steps` or `time_steps` (default `None`). Seeds must be
@@ -128,6 +132,13 @@ Use `--stop-on-solution` or `stop_on_solution=True` to stop and save a checkpoin
 Otherwise, training continues and NanoPlaceR keeps the verified layout with the smallest area, breaking ties by
 wire count and then crossing count. This ranking is independent of the PPO reward.
 
+If PPO finishes its budget without a verified layout, NanoPlaceR runs policy-guided beam search on the same grid.
+For each partial layout, the trained policy scores the legal tiles for the next gate. The search also explores
+other legal choices and favors short routes. NanoPlaceR verifies the winning placement before export.
+This adds at most one search attempt per requested training step, up to 50,000 attempts. Search attempts do
+not train the agent or change its checkpoint. The GUI labels these solutions separately. For PPO-only experiments,
+use `--no-beam-search` or `beam_search=False` in Python.
+
 ### Layouts and training files
 
 Runs save layouts in `layouts/`, agents in `models/` and scalar metrics in `tensorboard/`. To view the metrics,
@@ -136,7 +147,7 @@ run `tensorboard --logdir tensorboard/` from the run directory using a separate 
 | Technology | Files for a verified solution |
 | --- | --- |
 | `Gate-level` | Gate layout in FGL v2 (`.fgl`) |
-| `QCA` | QCA cell drawing (`.svg`) |
+| `QCA` | QCA cell drawing (`.svg`). If QCA ONE cannot map a gate, as in `trindade16/FA`, NanoPlaceR saves the verified gate layout (`.fgl`) and warns you. |
 | `SiDB` | Hexagonal gate layout (`.dot`), Bestagon cell drawing (`.svg`) and SiQAD design (`.sqd`) |
 
 With `--technology SiDB`, NanoPlaceR verifies the gate layout before converting it to a hexagonal grid.
@@ -153,7 +164,7 @@ Run `mnt.nanoplacer.gui` to open the local interface at `http://127.0.0.1:5056`.
 for use on one workstation. Use `--port 5057` to change the port, `--no-browser` to suppress automatic opening
 or `--runs-dir PATH` to choose a storage directory. Press Ctrl+C to stop the server.
 
-1. Choose a bundled circuit, technology and clocking scheme. Clear **Use reported minimum** to enter a custom grid
+1. Choose a bundled circuit, technology and clocking scheme. Clear **Use preset grid** to enter a custom grid
    up to 128 × 128 tiles. The GUI requires at least one tile per placement node. Routing usually needs extra space.
 2. To override the [default budget](#training-budget-and-stopping), clear **Automatic timestep budget** and
    enter a value from 1 to 10 million steps.
@@ -179,7 +190,7 @@ Expand the canvas or download a lossless PNG of the whole layout at any zoom lev
 - **Training statistics** plots a rolling mean return over up to 100 completed episodes against timesteps in
   this run. It shows placement progress, dimensions before and after optimization, wires, crossings and verified
   episodes. These success counts come from training and cannot establish performance on independent tests.
-- **Reported target reproduced** requires a verified layout at the exact reported width and height **before**
+- **Preset grid reproduced** requires a verified layout at the exact preset width and height **before**
   optimization. NanoPlaceR saves it as `*_reported_target.fgl`. A smaller layout optimized from another grid
   does not establish this result. Older runs without this evidence show an unknown result.
 
@@ -235,8 +246,9 @@ src/mnt/nanoplacer/
 ├── gui_worker.py                 Training worker and layout analysis
 └── placement_envs/
     ├── nano_placement_env.py     Gymnasium placement environment
+    ├── recovery.py               Policy-guided beam search
     └── utils/
-        ├── layout_dimensions.py  Reported grid dimensions
+        ├── layout_dimensions.py  Verified starting grids
         └── placement_utils.py    Network and action helpers
 tests/                            Unit and integration tests
 ```
@@ -261,10 +273,10 @@ resolved runtime dependencies, including transitive dependencies, with `pip-audi
 
 ### Search-performance experiments
 
-The environment places a gate only after finding routes to all inputs. For 2DDWave, the output mask includes
-reachable border positions even when the source lies on row or column zero. Each policy request recomputes
-the action mask. The first routing attempt can reuse its count of allowed positions to avoid scanning the same
-placement twice. This preserves rewards, observations and routing order. Paths are recomputed as the layout changes.
+NanoPlaceR tries up to 16 destinations per gate before restarting an episode. It checks that a fanout
+can feed both branches, allowing wire crossings and accounting for when adjacent gates become placeable.
+On 2DDWave, after 128 episodes without improving the placement count, the starting coordinate limit
+switches between 8 and 4. Each region grows toward the full grid over the course of the episode.
 
 When the first input route blocks the second, `routing_fallback=True` in Python or `--routing-fallback` on the CLI
 retries the inputs in reverse order. Extra attempts can cost time and may yield no improvement. This experiment

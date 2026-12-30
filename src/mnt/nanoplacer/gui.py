@@ -199,6 +199,8 @@ def _files(run_dir: Path, state: dict[str, Any]) -> list[Path]:
             or (state.get("target_reproduced") and path.name.endswith("_reported_target.fgl"))
         )
         and path.name != "plane.fgl"  # Legacy reference, never an agent placement.
+        and not (state.get("qca_unavailable") and path.name.endswith("_qca.svg"))
+        and (state.get("qca_unavailable") or not path.name.endswith("_qca.fgl"))
         and (not sidb_dot or not path.stem.endswith("_ROW_sidb") or path.with_suffix(".dot").name == sidb_dot)
         and (mapped or not path.name.endswith(("_sidb.svg", ".sqd")))
         and path.suffix in {".fgl", ".svg", ".sqd", ".dot", ".zip"}
@@ -238,7 +240,7 @@ class Runs:
             if type(data.get("minimal_layout_dimension", True)) is not bool:
                 msg = "Run configuration is invalid."
                 raise BadRequest(msg)
-            # Validate recorded dimensions, not today's published minimum for this circuit.
+            # Validate recorded dimensions even if today's preset has changed.
             _configuration({**data, "minimal_layout_dimension": False}, self.benchmarks)
         except BadRequest as exc:
             msg = "Run configuration is invalid."
@@ -566,7 +568,7 @@ def _configuration(data: Any, benchmarks: dict[str, list[str]]) -> dict[str, Any
     if config["minimal_layout_dimension"]:
         dimensions = layout_dimensions.get(config["clocking_scheme"], {}).get(benchmark, {}).get(function)
         if dimensions is None:
-            msg = "No published dimensions exist for this circuit and clocking scheme. Choose a custom grid."
+            msg = "No grid preset exists for this circuit and clocking scheme. Choose a custom grid."
             raise BadRequest(msg)
         config["layout_width"], config["layout_height"] = dimensions
     # Keep explicit/resolved budgets unchanged, including those restored from old runs.

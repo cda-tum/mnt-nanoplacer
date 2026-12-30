@@ -188,6 +188,11 @@ class _Progress(BaseCallback):
             checkpoint_error=None,
         )
 
+    def final_checkpoint(self) -> None:
+        checkpoint = next((self.run_dir / "models").glob("ppo_*.zip"), None)
+        if checkpoint is not None:
+            self.checkpoint_saved(checkpoint, "final")
+
     def save_recovery(self) -> None:
         now = monotonic()
         if self.num_timesteps <= self.baseline or now - self.last_checkpoint < CHECKPOINT_INTERVAL:
@@ -226,14 +231,26 @@ class _Progress(BaseCallback):
         )
         self.publish()
 
+    def search_progress(self, attempts: int) -> bool:
+        """Keep post-training search separate from PPO episodes and allow cancellation."""
+        if not attempts:
+            self.final_checkpoint()
+        self.cancelled = (self.run_dir / "cancel").exists()
+        self.status["policy_guided"] = True
+        self.status["search_steps"] = attempts
+        if not attempts or self.cancelled or monotonic() - self.last_write >= 0.25:
+            self.publish()
+        return not self.cancelled
+
     def best(self, env: NanoPlacementEnv) -> None:
         complete = env.max_placed_nodes == len(env.actions)
         verified = env.verified_solution
         self.training_epochs()
         preview = layout_preview(env)
         preview["metadata"] = {
-            # This hook runs inside env.step(), before SB3 increments its timestep counter.
-            "timestep": max(0, self.num_timesteps - self.baseline) + 1,
+            # SB3 increments after the hook. Recovery runs after the final PPO step.
+            "timestep": max(0, self.num_timesteps - self.baseline) + int("search_steps" not in self.status),
+            "search_steps": self.status.get("search_steps"),
             "elapsed": round(monotonic() - self.started, 3),
             "placed": env.max_placed_nodes,
             "verified": verified,
@@ -279,6 +296,7 @@ class _Progress(BaseCallback):
             complete_candidate=complete,
             equivalent=env.equivalent,
             best_metrics=env.best_metrics,
+            qca_unavailable=env.qca_unavailable,
             sidb_dot=env.sidb_dot.name if env.sidb_dot else None,
             layout_analysis=analysis,
             first_solution_time=env.first_solution_time,
@@ -287,13 +305,14 @@ class _Progress(BaseCallback):
             target_equivalent=env.target_equivalent,
             preview_revision=preview["revision"],
         )
-        if verified and self.status["first_solution_timestep"] is None:
+        if "search_steps" not in self.status:
+            self.placement_sample(preview["metadata"]["timestep"])
+        if verified and "search_steps" not in self.status and self.status["first_solution_timestep"] is None:
             self.status.update(
                 first_solution_timestep=preview["metadata"]["timestep"],
                 first_solution_ppo_epochs=self.status["ppo_epochs"],
                 first_solution_ppo_epochs_total=self.status["ppo_epochs_total"],
             )
-        self.placement_sample(preview["metadata"]["timestep"])
         self.publish()
 
     def _on_training_start(self) -> None:
@@ -379,13 +398,13 @@ def run_worker(run_dir: Path) -> int:
             minimal_layout_dimension=False,
             verbose=0,
             on_best=progress.best,
+            on_search=progress.search_progress,
             on_target=progress.target_saved,
             callback=progress,
         )
         # create_layout saves the checkpoint after learn() returns, including cancellation.
-        checkpoint = next((run_dir / "models").glob("ppo_*.zip"), None)
-        if checkpoint is not None:
-            progress.checkpoint_saved(checkpoint, "final")
+        if "search_steps" not in progress.status:
+            progress.final_checkpoint()
         cancelled = progress.cancelled or (run_dir / "cancel").exists()
         progress.status["status"] = "cancelled" if cancelled else "completed"
         progress.status["stop_reason"] = (

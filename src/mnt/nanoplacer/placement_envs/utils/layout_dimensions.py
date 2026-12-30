@@ -1,3 +1,8 @@
+"""Verified starting grids (width, height) before post-layout optimization.
+
+These are empirical targets. A preset can be smaller than the published grid.
+"""
+
 layout_dimensions = {
     "2DDWave": {
         "trindade16": {
@@ -10,20 +15,21 @@ layout_dimensions = {
             "par_check": (9, 9),
         },
         "fontes18": {
+            "xor": (5, 5),
             "c17": (7, 7),
             "t": (8, 8),
-            "t_5": (8, 8),
+            "t_5": (7, 8),
             "b1_r2": (10, 10),
             "1bitAdderAOIG": (10, 10),
             "majority": (11, 11),
-            "majority_5_r1": (11, 11),
+            "majority_5_r1": (10, 11),
             "newtag": (11, 11),
-            "clpl": (6, 20),
+            "clpl": (6, 18),
             "xor5_r1": (14, 14),
             "1bitAdderMaj": (18, 18),
             "cm82a_5": (25, 25),
-            "2bitAdderMaj": (29, 29),
-            "xor5Maj": (30, 45),
+            "2bitAdderMaj": (23, 23),
+            "xor5Maj": (30, 43),
             "parity": (48, 48),
         },
         "ISCAS85": {
@@ -36,10 +42,12 @@ layout_dimensions = {
             "xor2": (5, 5),
             "xnor2": (6, 6),
             "HA": (7, 7),
+            "FA": (8, 8),
             "par_gen": (9, 9),
             "par_check": (11, 11),
         },
         "fontes18": {
+            "xor": (6, 6),
             "c17": (8, 8),
             "t": (10, 10),
             "t_5": (10, 10),
@@ -66,10 +74,12 @@ layout_dimensions = {
             "xor2": (5, 5),
             "xnor2": (6, 6),
             "HA": (8, 8),
+            "FA": (10, 10),
             "par_gen": (11, 11),
             "par_check": (13, 13),
         },
         "fontes18": {
+            "xor": (8, 8),
             "c17": (10, 10),
             "t": (12, 12),
             "t_5": (12, 12),

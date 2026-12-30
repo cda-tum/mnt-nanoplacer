@@ -4,14 +4,17 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
+import torch
 from gymnasium.utils.env_checker import check_env
 from mnt.pyfiction import layouts, verification
 from mnt.pyfiction.layouts import io as layout_io
 from mnt.pyfiction.networks import io as network_io
 from mnt.pyfiction.physical_design import path_finding
 from mnt.pyfiction.sidb import io as sidb_io
+from sb3_contrib import MaskablePPO
 
 from mnt.nanoplacer.placement_envs.nano_placement_env import NanoPlacementEnv
+from mnt.nanoplacer.placement_envs.recovery import recover_layout
 from mnt.nanoplacer.placement_envs.utils import map_to_discrete
 
 MUX_ACTIONS = (3, 6, 0, 1, 7, 2, 5, 8, 11)
@@ -92,6 +95,12 @@ def test_place_and_serialize_mux(env: NanoPlacementEnv, tmp_path: Path) -> None:
     env.technology = "QCA"
     env.save_layout()
     assert ET.parse(tmp_path / "layouts/mux21_2DDWave_qca.svg").getroot().tag.endswith("svg")
+
+    with patch("mnt.pyfiction.physical_design.apply_qca_one_library", side_effect=ValueError("unsupported gate")):
+        env.save_layout()
+    assert env.qca_unavailable
+    fallback = layout_io.read_fgl_layout(str(tmp_path / "layouts/mux21_2DDWave_qca.fgl"))
+    assert verification.equivalence_checking(fallback, env.network).name == "STRONG"
 
     env.technology = "SiDB"
     env.save_layout()
@@ -458,3 +467,102 @@ def test_terminal_info_distinguishes_routing_failure(env: NanoPlacementEnv) -> N
         "target_reproduced": False,
         "target_equivalent": None,
     }
+
+
+@pytest.mark.parametrize(("size", "allowed"), [(10, False), (13, True)])
+def test_fanout_needs_two_exits_when_adjacent_children_are_placed(size, allowed) -> None:
+    env = NanoPlacementEnv(function="HA", layout_width=size, layout_height=size, verbose=0)
+    env.step(map_to_discrete(0, 7, size))
+    mask = env.action_masks()
+    # The second child needs (0, 9). Only the larger grid unlocks that row in time.
+    assert mask[map_to_discrete(0, 8, size)] is allowed
+    assert mask[map_to_discrete(1, 7, size)]
+
+
+def test_stalled_wave_restarts_compactly_and_reseeding_restores_region() -> None:
+    env = NanoPlacementEnv(layout_width=15, layout_height=15, verbose=0)
+    env.reset(seed=42)
+    original = env.action_masks()
+    for _ in range(128):
+        env.placement_possible = False
+        assert env.step(0)[2]
+        env.reset()
+    assert sum(env.action_masks()) < sum(original)
+    env.reset(seed=42)
+    assert env.action_masks() == original
+
+
+def test_routing_attempts_are_bounded_on_large_grids() -> None:
+    env = _use_output_env(20, 20)
+    with (
+        patch.object(env, "_can_route_remaining_outputs", return_value=True),
+        patch.object(env, "_find_path", return_value=[]),
+    ):
+        for attempt in range(1, 17):
+            mask = env.action_masks()
+            assert sum(mask) > 16
+            assert env.step(mask.index(True))[2] is (attempt == 16)
+    assert env.current_tries == 16
+
+
+@pytest.fixture
+def policy(env):
+    return MaskablePPO("MlpPolicy", env, seed=42, device="cpu", n_steps=8, batch_size=8).policy
+
+
+def test_beam_search_follows_policy_within_legal_tiles(env, policy) -> None:
+    # Give a forbidden interior tile the highest probability, then prefer one legal input.
+    with torch.no_grad():
+        policy.action_net.weight.zero_()
+        policy.action_net.bias.zero_()
+        policy.action_net.bias[map_to_discrete(1, 1, env.layout_width)] = 100
+        policy.action_net.bias[map_to_discrete(0, 2, env.layout_width)] = 20
+
+    with patch.object(NanoPlacementEnv, "_place_node", return_value=False) as place:
+        recover_layout(env, policy, seed=42, budget=len(env.actions))
+    assert place.call_args_list[0].args[:2] == (0, 2)
+    assert all(call.args[:2] != (1, 1) for call in place.call_args_list)
+
+
+def test_beam_search_reserves_one_attempt_per_remaining_gate(env, policy) -> None:
+    def distribution(observation):
+        logits = torch.zeros(1, env.action_space.n)
+        logits[0, MUX_ACTIONS[observation.item()]] = 100
+        return SimpleNamespace(distribution=SimpleNamespace(logits=logits))
+
+    with patch.object(policy, "get_distribution", side_effect=distribution):
+        recover_layout(env, policy, seed=42, budget=len(env.actions))
+    assert env.search_steps == len(env.actions)
+    assert env.verified_solution
+
+
+def test_beam_search_only_exports_verified_winner(env, policy, tmp_path) -> None:
+    env.optimize = False
+    saved = []
+    env.on_best = lambda current: saved.append(current.current_node)
+    recover_layout(env, policy, seed=42, budget=2000)
+    assert 0 < env.search_steps <= 2000
+    assert saved == list(range(1, len(env.actions) + 1))
+    (path,) = (tmp_path / "layouts").glob("*.fgl")
+    layout = layout_io.read_fgl_layout(str(path))
+    assert verification.equivalence_checking(layout, env.network).name == "STRONG"
+    assert verification.gate_level_drvs(layout) == (0, 0)
+
+
+def test_beam_search_honors_budget_and_cancellation(env, policy, tmp_path) -> None:
+    env.on_best = Mock()
+    recover_layout(env, policy, seed=42, budget=16)
+    assert 0 < env.search_steps <= 16
+    env.on_best.assert_not_called()
+    assert not (tmp_path / "layouts").exists()
+    env = NanoPlacementEnv(technology="Gate-level", verbose=0, on_best=Mock())
+    attempts = []
+
+    def cancel(count):
+        attempts.append(count)
+        return len(attempts) != 2
+
+    recover_layout(env, policy, seed=42, budget=2000, progress=cancel)
+    assert env.search_steps == 128
+    assert attempts == [0, 128]
+    env.on_best.assert_not_called()

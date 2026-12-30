@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from mnt.pyfiction import layouts
 from sb3_contrib import MaskablePPO
+from stable_baselines3.common.callbacks import ConvertCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
@@ -186,6 +187,7 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
         verified_solution=False,
         equivalent="NO",
         sidb_dot=None,
+        qca_unavailable=False,
         best_metrics={"width": 2, "height": 1, "area": 2, "wires": 0, "crossings": 0},
         first_solution_time=None,
         reported_dimensions=None,
@@ -234,6 +236,19 @@ def test_replay_is_bounded_immutable_and_only_verified_candidates_are_exported(
     assert callback.status["best_metrics"] == env.best_metrics
     assert json.loads((tmp_path / "preview.json").read_text())["metadata"]["timestep"] == 6
     assert (tmp_path / "layouts/layout.fgl").exists()
+
+
+def test_stop_at_budget_skips_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, "MaskablePPO", _small_model)
+    callback = ConvertCallback(lambda local, _: local["self"].num_timesteps < 16)
+    main.create_layout(
+        function="FA",
+        time_steps=16,
+        seed=42,
+        callback=callback,
+        on_search=lambda _: pytest.fail("A cancelled rollout must not start beam search"),
+    )
 
 
 def test_cancel_stops_real_training_and_saves_a_loadable_checkpoint(
